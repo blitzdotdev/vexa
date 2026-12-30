@@ -1,0 +1,26 @@
+{
+  "name": "vexa-e2e",
+  "main": "worker.ts",
+  "compatibility_date": "2026-12-15",
+  "compatibility_flags": ["nodejs_compat"],
+  "containers": [
+    {
+      "class_name": "MeetingBot",
+      "scheduling_policy": "durable_object",
+      "images": { "bot": { "dockerfile": "./Dockerfile", "build_context": "../.." } }
+    }
+  ],
+  "durable_objects": {
+    "bindings": [
+      { "name": "MEETINGS", "class_name": "Meetings" },
+      { "name": "MEETING_BOT", "class_name": "MeetingBot" }
+    ]
+  },
+  "exports": {
+    "Meetings": { "type": "durable-object", "storage": "sqlite" },
+    "MeetingBot": { "type": "durable-object", "storage": "sqlite" }
+  },
+  "r2_buckets": [{ "binding": "RECORDINGS", "bucket_name": "vexa-e2e" }],
+  "services": [{ "binding": "AI", "service": "vexa-e2e", "entrypoint": "FakeAI" }],
+  "vars": { "API_KEY": "test-key", "MAX_BOTS": "2", "BOT_INSTANCE": "lite" }
+}

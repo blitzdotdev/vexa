@@ -1,0 +1,41 @@
+{
+  "name": "vexa-cloudflare",
+  "private": true,
+  "license": "Apache-2.0",
+  "type": "module",
+  "scripts": {
+    "dev": "wrangler dev",
+    "deploy": "wrangler deploy",
+    "check": "tsc --noEmit",
+    "test": "vitest run",
+    "build": "wrangler deploy --dry-run --outdir dist"
+  },
+  "dependencies": {
+    "@agent-socket/sdk": "^0.5.0"
+  },
+  "devDependencies": {
+    "@cloudflare/workers-types": "^5.20261229.1",
+    "@types/node": "^22.0.0",
+    "ajv": "^8.21.0",
+    "ajv-formats": "^3.0.1",
+    "typescript": "^7.1.2",
+    "vitest": "^5.1.2",
+    "wrangler": "^4.177.0"
+  },
+  "cloudflare": {
+    "bindings": {
+      "API_KEY": {
+        "description": "The key you send as `X-API-Key`. Whoever has it can send bots and read every transcript. Make one with `openssl rand -hex 32`."
+      },
+      "RECORDINGS": {
+        "description": "Meeting recordings (off unless you ask for one) and the picture of the screen when a bot couldn't join."
+      },
+      "RECORDING_ENABLED": {
+        "description": "`true` records the sound of every meeting unless a request says otherwise."
+      },
+      "AGENT_SOCKET_URL": {
+        "description": "The relay for agent links (`POST /v1/meet`). A meeting's transcript passes through it only when you ask for a link."
+      }
+    }
+  }
+}

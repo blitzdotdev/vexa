@@ -1,0 +1,38 @@
+{
+  "$schema": "./node_modules/wrangler/config-schema.json",
+  "name": "vexa",
+  "main": "src/index.ts",
+  "compatibility_date": "2026-12-15",
+  "compatibility_flags": ["nodejs_compat"],
+  "observability": { "enabled": true },
+
+  // One container per meeting: Vexa's published bot image plus the Redis stand-in (container/Dockerfile).
+  "containers": [
+    {
+      "class_name": "MeetingBot",
+      "scheduling_policy": "durable_object",
+      "images": { "bot": { "dockerfile": "./container/Dockerfile" } }
+    }
+  ],
+  "durable_objects": {
+    "bindings": [
+      { "name": "MEETINGS", "class_name": "Meetings" },
+      { "name": "MEETING_BOT", "class_name": "MeetingBot" }
+    ]
+  },
+  "exports": {
+    "Meetings": { "type": "durable-object", "storage": "sqlite" },
+    "MeetingBot": { "type": "durable-object", "storage": "sqlite" }
+  },
+  "r2_buckets": [{ "binding": "RECORDINGS", "bucket_name": "vexa-recordings" }],
+  "ai": { "binding": "AI" },
+
+  "vars": {
+    "RECORDING_ENABLED": "false",
+    "MAX_BOTS": "5",
+    "BOT_INSTANCE": "standard-3",
+    "SPEECH_MODEL": "@cf/openai/whisper-large-v3-turbo",
+    "VOICE_MODEL": "@cf/deepgram/aura-2-en",
+    "AGENT_SOCKET_URL": "https://agentsocket.dev"
+  }
+}
