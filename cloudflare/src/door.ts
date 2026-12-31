@@ -4,11 +4,9 @@
  * meeting a request is from comes with the connection, not from the request.
  */
 import { WorkerEntrypoint } from "cloudflare:workers"
+import { recordingPrefix, screenshotKey } from "./recordings"
 import { speak, transcribe } from "./speech"
 import type { Env, Recording } from "./types"
-
-export const recordingPrefix = (meetingId: number): string => `meetings/${meetingId}/audio/`
-export const screenshotKey = (meetingId: number): string => `meetings/${meetingId}/join-failure.png`
 
 export class BotDoor extends WorkerEntrypoint<Env, { bot: string; meetingId: number }> {
   override async fetch(request: Request): Promise<Response> {

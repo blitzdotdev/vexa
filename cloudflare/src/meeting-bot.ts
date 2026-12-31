@@ -5,7 +5,8 @@
  * made-up host name; what we tell it goes to the Redis stand-in beside it (container/redis-shim.mjs).
  */
 import { DurableObject } from "cloudflare:workers"
-import { AgentLink, type SavedLink } from "./agent-link"
+import { AgentLink, endLink, type SavedLink } from "./agent-link"
+import { keys, meetingPrefix } from "./recordings"
 import { isOver, type Act, type Env, type Meeting, type MeetingPatch, type Recording, type Segment, type Status } from "./types"
 
 const CONTROL = "control.vexa.internal"
@@ -29,6 +30,10 @@ const DEADLINE_MARGIN_MS = 60 * 60_000
 const CONTAINER_IDLE_MS = 30 * 60_000
 /** Agents can still read the end of the meeting on their link for this long. */
 const LINK_AFTER_END_MS = 60 * 60_000
+/** The relay lets a session go by itself after this long. Until then a link it wasn't told to end is ended again. */
+const LINK_HELD_MS = 24 * 60 * 60_000
+/** How soon a deletion looks again for what came late, and for a relay that couldn't be reached. */
+const ERASE_AGAIN_MS = 20_000
 const CHAT_UNCONFIRMED_MS = 60_000
 
 export interface BotOptions {
@@ -311,6 +316,11 @@ export class MeetingBot extends DurableObject<Env> {
   }
 
   override async alarm(): Promise<void> {
+    const erased = this.ctx.storage.kv.get<number>("erased")
+    if (erased !== undefined) {
+      if (!await this.eraseOutside(erased)) await this.ctx.storage.setAlarm(Date.now() + ERASE_AGAIN_MS)
+      return
+    }
     const state = this.state
     if (!state) return
     const running = this.ctx.container?.running ?? false
@@ -338,12 +348,12 @@ export class MeetingBot extends DurableObject<Env> {
     if (running) await this.ctx.container!.destroy()
     if (!this.ctx.storage.kv.get("link")) return
     const closeAt = state.overAt + LINK_AFTER_END_MS
-    if (Date.now() < closeAt) {
-      await this.resumeLink()
-      await this.ctx.storage.setAlarm(Math.min(closeAt, Date.now() + CHECK_EVERY_MS))
+    if (Date.now() >= closeAt) {
+      if (!await this.closeLink()) await this.ctx.storage.setAlarm(Date.now() + CHECK_EVERY_MS)
       return
     }
-    await this.closeLink()
+    await this.resumeLink()
+    await this.ctx.storage.setAlarm(Math.min(closeAt, Date.now() + CHECK_EVERY_MS))
   }
 
   // ── commands to the bot (acts.v1) ──
@@ -489,18 +499,30 @@ export class MeetingBot extends DurableObject<Env> {
 
   /** From then on this object takes nothing more from the bot. */
   get erased(): boolean {
-    return this.ctx.storage.kv.get<boolean>("erased") ?? false
+    return this.ctx.storage.kv.get<number>("erased") !== undefined
   }
 
-  /** Forget everything this object holds of the meeting, for good. */
-  async erase(): Promise<void> {
-    this.ctx.storage.kv.put("erased", true)
+  /** Delete everything there is of the meeting, for good. */
+  async erase(meetingId: number): Promise<void> {
+    this.ctx.storage.kv.put("erased", meetingId)
+    // Again a little later, in any case: when something here fails, and for a file that comes after we looked.
+    await this.ctx.storage.setAlarm(Date.now() + ERASE_AGAIN_MS)
     this.sql.exec("DELETE FROM segments")
     this.sql.exec("DELETE FROM chat_sends")
     this.sql.exec("DELETE FROM chunks")
     this.ctx.storage.kv.delete("recording")
+    await this.eraseOutside(meetingId)
+  }
+
+  /** What isn't in this object: the bot, the meeting's files, and what the relay holds. False: the relay isn't reached yet. */
+  private async eraseOutside(meetingId: number): Promise<boolean> {
     if (this.ctx.container?.running) await this.ctx.container.destroy()
-    await this.closeLink()
+    for await (const key of keys(this.env, meetingPrefix(meetingId))) await this.env.RECORDINGS.delete(key)
+    if (!await this.closeLink()) return false
+    if ((await this.meetings.get(meetingId))?.data.artifact_deletion?.state === "pending") {
+      await this.meetings.update(meetingId, { data: { artifact_deletion: { state: "completed", completed_at: new Date().toISOString() } } })
+    }
+    return true
   }
 
   // ── the agent link ──
@@ -510,9 +532,19 @@ export class MeetingBot extends DurableObject<Env> {
     return (await this.connectLink(meeting)).url
   }
 
-  private connectLink(meeting: Meeting): Promise<AgentLink> {
+  private get relay(): string {
+    return this.env.AGENT_SOCKET_URL || "https://agentsocket.dev"
+  }
+
+  /** When we began to close the link. It doesn't open again. */
+  private get closingSince(): number | undefined {
+    return this.ctx.storage.kv.get<number>("closing")
+  }
+
+  private async connectLink(meeting: Meeting): Promise<AgentLink> {
+    if (this.closingSince) throw new Error("the link is closed")
     this.link ??= AgentLink.open({
-      relay: this.env.AGENT_SOCKET_URL || "https://agentsocket.dev",
+      relay: this.relay,
       meeting,
       saved: this.ctx.storage.kv.get<SavedLink>("link"),
       save: (link) => this.ctx.storage.kv.put("link", link),
@@ -537,24 +569,29 @@ export class MeetingBot extends DurableObject<Env> {
   /** Take the link up again when this object came back to memory without its connection. */
   private async resumeLink(): Promise<void> {
     const state = this.state
-    if (this.link || !state || !this.ctx.storage.kv.get("link")) return
+    if (this.link || !state || this.closingSince || !this.ctx.storage.kv.get("link")) return
     const meeting = await this.meetings.get(state.meetingId)
     if (meeting) await this.connectLink(meeting).catch((e: unknown) => console.warn("the agent link is not back yet", String(e)))
   }
 
   private async tellAgents(text: string, line?: Segment): Promise<void> {
-    if (!this.ctx.storage.kv.get("link")) return
+    if (this.closingSince || !this.ctx.storage.kv.get("link")) return
     await this.resumeLink()
     const link = await this.link?.catch(() => undefined)
     link?.say(text, line)
   }
 
-  private async closeLink(): Promise<void> {
-    await this.resumeLink()
+  /** End the link. The relay holds what was said until it knows, so false means: try again. */
+  private async closeLink(): Promise<boolean> {
+    const since = this.closingSince ?? Date.now()
+    this.ctx.storage.kv.put("closing", since)
     const link = await this.link?.catch(() => undefined)
     link?.close()
     this.link = undefined
+    const saved = this.ctx.storage.kv.get<SavedLink>("link")
+    if (saved && !await endLink(this.relay, saved) && Date.now() - since < LINK_HELD_MS) return false
     this.ctx.storage.kv.delete("link")
+    return true
   }
 }
 

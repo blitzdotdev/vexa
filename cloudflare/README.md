@@ -68,7 +68,7 @@ In `wrangler.jsonc`, or in the Worker's settings:
 
 **Cost**, from Cloudflare's list prices: about $0.15 for an hour of meeting (`standard-3` with one of its two CPUs busy), plus $0.03 for each hour of sound sent to Whisper. The Workers Paid plan includes some of both.
 
-**Privacy.** The bot is in the meeting under the name you give it: tell people, or let it say so itself with `chat_notice`, a text for the meeting's chat. As in Vexa, the bot starts at once and stays also when the notice can't be posted, so check that it shows. With `"chat_notice_first": true` nothing is transcribed or recorded before the notice is posted, and a bot that can't post it leaves. Agents see the meeting's link without its passcode. Transcripts stay in your account until you delete them. Vexa's raw debugging copy of the sound is off.
+**Privacy.** The bot is in the meeting under the name you give it: tell people, or let it say so itself with `chat_notice`, a text for the meeting's chat. As in Vexa, the bot starts at once and stays also when the notice can't be posted, so check that it shows. With `"chat_notice_first": true` nothing is transcribed or recorded before the notice is posted, and a bot that can't post it leaves. Agents see the meeting's link without its passcode. Transcripts stay in your account until you delete them; deleting (`DELETE /meetings/{id}`) says `pending` for as long as the relay can't be reached to end the meeting's agent link. Vexa's raw debugging copy of the sound is off.
 
 ## How it works
 

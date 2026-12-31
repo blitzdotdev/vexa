@@ -1,11 +1,31 @@
 /** Whole meetings: Vexa's published image, their mock worker, and the Worker as deployed. */
 import { execFile } from "node:child_process"
+import { connect, createServer, type Socket } from "node:net"
 import { promisify } from "node:util"
-import { afterEach, expect, inject, test } from "vitest"
+import { afterAll, afterEach, beforeAll, expect, inject, test } from "vitest"
 import { api, ws } from "../contracts"
 
 const base = inject("base")
 const relay = inject("relay")
+
+/** The Worker reaches the relay through here, so that a test can shut it off. */
+let shut = false
+const through = new Set<Socket>()
+const door = createServer((here) => {
+  if (shut) return void here.destroy()
+  const there = connect(Number(new URL(relay).port), "localhost")
+  for (const [a, b] of [[here, there], [there, here]] as const) {
+    through.add(a)
+    a.pipe(b).on("error", () => { /* its close follows */ })
+    a.on("error", () => { /* its close follows */ }).on("close", () => { through.delete(a); b.destroy() })
+  }
+})
+beforeAll(async () => { if (relay) await new Promise<void>((r) => door.listen(inject("relayDoor"), r)) })
+afterAll(() => { for (const s of through) s.destroy(); door.close() })
+const shutRelay = (now: boolean): void => {
+  shut = now
+  if (now) for (const s of through) s.destroy()
+}
 
 interface Answer { status: number; body: any }
 
@@ -55,7 +75,7 @@ const docker = async (...args: string[]): Promise<string> => (await promisify(ex
 /** Run code beside the bot, in its container, with the modules the bot has. */
 async function beside(js: string): Promise<string> {
   // The newest container of ours is the meeting under test; its `-proxy` neighbour is Cloudflare's.
-  const name = (await docker("ps", "--format", "{{.Names}}")).split("\n").find((n) => n.includes("vexa-e2e-MeetingBot") && !n.endsWith("-proxy"))
+  const name = (await containers())[0]
   return docker("exec", "-w", "/app/meetings/bot", name!, "node", "--input-type=module", "-e", js)
 }
 
@@ -253,7 +273,13 @@ test("a bot stopped before it is in the meeting", async () => {
   await until(next.body.id, "completed")
 })
 
-test("a bot stopped while it is being sent doesn't go", async () => {
+/** The containers of our bots, without Cloudflare's `-proxy` neighbours. */
+const containers = async (): Promise<string[]> =>
+  (await docker("ps", "--format", "{{.Names}}")).split("\n").filter((n) => n.includes("vexa-e2e-MeetingBot") && !n.endsWith("-proxy"))
+
+test("a bot stopped while it is being sent doesn't go", { repeats: Number(process.env.REPEATS ?? 0) }, async () => {
+  // A bot's container ends a moment after its report: the one of the test before.
+  await expect.poll(containers).toEqual([])
   const native = code()
   const sending = call("POST", "/bots", { platform: "google_meet", native_meeting_id: native, bot_name: "mock:immediate-stop" })
   let stopped: Answer
@@ -264,7 +290,7 @@ test("a bot stopped while it is being sent doesn't go", async () => {
   expect(over.completion_reason).toBe("stopped")
   // No container of ours starts after it.
   for (let i = 0; i < 10; i++) {
-    expect((await docker("ps", "--format", "{{.Names}}")).split("\n").filter((n) => n.includes("vexa-e2e-MeetingBot") && !n.endsWith("-proxy"))).toEqual([])
+    expect(await containers()).toEqual([])
     await new Promise((r) => setTimeout(r, 300))
   }
 })
@@ -279,7 +305,7 @@ test("a bot that isn't let in, one that crashes, and one whose container dies", 
 
   const killed = await send("immediate-stop")
   await until(killed.id, "active")
-  const name = (await docker("ps", "--format", "{{.Names}}")).split("\n").find((n) => n.includes("vexa-e2e-MeetingBot") && !n.endsWith("-proxy"))
+  const name = (await containers())[0]
   await docker("kill", name!)
   const over = await until(killed.id, "failed")
   api("MeetingResponse", over)
@@ -357,4 +383,31 @@ test.skipIf(!relay)("an agent in the meeting through its link", async () => {
   await expect.poll(async () => (await tool("/status")).body).toMatchObject({ status: "completed", why: "stopped" })
   await expect.poll(async () => (await next()).join("\n"), { timeout: 20_000 }).toContain("The meeting is over")
   expect((await call("POST", "/v1/meet", { url: "https://example.com" })).status).toBe(422)
+})
+
+test.skipIf(!relay)("a meeting deleted while the relay can't be reached is gone from the relay too, once it can", async () => {
+  const { status, body } = await call("POST", "/v1/meet", { url: `https://meet.google.com/${code()}`, name: "mock:immediate-stop" })
+  expect(status, JSON.stringify(body)).toBe(201)
+  const { id } = body.meeting
+  await until(id, "active")
+  await stream({ type: "transcription", meeting_id: id, segments: [{ segment_id: "1", speaker: "Anna", text: "a secret", start: 1, end: 2, completed: true }] })
+  // Straight to the relay, as an agent anywhere would.
+  const read = async (): Promise<string> => (await fetch(body.link.replace(/^http:\/\/[^/]+/, relay).replace("/agents.md", "/read?after=0"))).text()
+  await expect.poll(read, { timeout: 20_000 }).toContain("a secret")
+  await call("DELETE", `/bots/google_meet/${body.meeting.native_meeting_id}`)
+  await until(id, "completed")
+
+  shutRelay(true)
+  try {
+    const deleted = await call("DELETE", `/meetings/${id}`)
+    expect(deleted).toMatchObject({ status: 200, body: { data: { artifact_deletion: { state: "pending" } } } })
+    api("MeetingResponse", deleted.body)
+    expect(await read()).toContain("a secret")
+  } finally {
+    shutRelay(false)
+  }
+  await expect.poll(async () => (await call("GET", `/meetings/${id}`)).body.data.artifact_deletion.state, { timeout: 60_000, interval: 500 }).toBe("completed")
+  expect(await read()).toContain("app_offline")
+  // Deleting again changes nothing.
+  expect((await call("DELETE", `/meetings/${id}`)).body.data.artifact_deletion.state).toBe("completed")
 })

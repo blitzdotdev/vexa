@@ -3,7 +3,7 @@
  * meeting's chat, speaks and leaves with tools. The relay carries it all, so the link works from any agent, and several
  * agents can share it.
  */
-import { connect, type Session, type Tool, type ToolCallContext } from "@agent-socket/sdk"
+import { connect, endSession, type Session, type Tool, type ToolCallContext } from "@agent-socket/sdk"
 import type { ChatSend } from "./meeting-bot"
 import { withoutPasscode } from "./meeting-url"
 import type { Meeting, Segment } from "./types"
@@ -185,6 +185,18 @@ export function message(lines: Line[]): { text: string; by?: string } {
   // Each line has its name, and no line breaks of its own: else a chat line could pass for somebody else's.
   const flat = (text: string): string => text.replace(/\s*[\r\n\u2028\u2029]+\s*/g, " ")
   return { text: lines.map((line) => flat(`${line.by}: ${line.text}`)).join("\n") }
+}
+
+/** End the link's session on the relay, with all it holds. True once it has ended; false: the relay can't be reached. */
+export async function endLink(relay: string, { sessionId, secret, url }: SavedLink): Promise<boolean> {
+  if (await endSession({ baseUrl: relay, sessionId, secret })) return true
+  // The relay says no as well when the session has ended already. Then the link itself says so.
+  try {
+    const res = await fetch(url, { signal: AbortSignal.timeout(10_000) })
+    return res.status === 503 && (await res.json<{ error?: { code?: string } }>()).error?.code === "app_offline"
+  } catch {
+    return false
+  }
 }
 
 function tools(bot: LinkedBot): Tool[] {

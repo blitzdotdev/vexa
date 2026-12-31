@@ -48,4 +48,9 @@ test("a notice that can't be posted costs no transcript, unless the request says
   expect(started.chatNoticeFirst).toBe(true)
   expect(meeting.data.chat_notice_first).toBe(true)
   await expect(send({ chat_notice_first: true })).rejects.toMatchObject({ status: 422 })
+  // What can't work is refused, as in Vexa: nobody would hear of it in the meeting.
+  await expect(send({ chat_notice: "  \n" })).rejects.toMatchObject({ status: 422 })
+  await expect(send({ chat_stop_words: ["stop", "!!"] })).rejects.toMatchObject({ status: 422 })
+  await send({ chat_stop_words: [" halt ", "停止"] })
+  expect(started.chatStopWords).toEqual(["halt", "停止"])
 })

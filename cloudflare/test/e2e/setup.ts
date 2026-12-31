@@ -6,13 +6,15 @@ import { join } from "node:path"
 import type { TestProject } from "vitest/node"
 
 const PORT = 8797
+/** Where the tests have a door to the relay that they can shut (meetings.test.ts). */
+const RELAY_DOOR = 8796
 
 export default async function setup(project: TestProject): Promise<() => Promise<void>> {
   const state = await mkdtemp(join(tmpdir(), "vexa-e2e-"))
   // An Agent Socket relay to test links with (`cd relay && npx wrangler dev`); without one those tests are skipped.
   const relay = process.env.RELAY_URL ?? ""
   const dev = spawn("npx", ["wrangler", "dev", "-c", "test/e2e/wrangler.jsonc", "--port", String(PORT), "--persist-to", state,
-    "--var", `AGENT_SOCKET_URL:${relay}`], { detached: true, env: { ...process.env, WRANGLER_SEND_METRICS: "false" } })
+    "--var", `AGENT_SOCKET_URL:http://localhost:${RELAY_DOOR}`], { detached: true, env: { ...process.env, WRANGLER_SEND_METRICS: "false" } })
   let log = ""
   for (const out of [dev.stdout, dev.stderr]) out.on("data", (part) => { log += String(part) })
   const base = `http://localhost:${PORT}`
@@ -35,6 +37,7 @@ export default async function setup(project: TestProject): Promise<() => Promise
   }
   project.provide("base", base)
   project.provide("relay", relay)
+  project.provide("relayDoor", RELAY_DOOR)
   return async () => {
     if (process.env.E2E_LOG) console.log(log)
     await stop()
@@ -45,5 +48,6 @@ declare module "vitest" {
   export interface ProvidedContext {
     base: string
     relay: string
+    relayDoor: number
   }
 }

@@ -1,7 +1,7 @@
 /** What can be done with a meeting. Both APIs (index.ts) call these and nothing else. */
 import type { BotOptions, ChatSend } from "./meeting-bot"
-import { recordingPrefix, screenshotKey } from "./door"
 import { meetingTarget } from "./meeting-url"
+import { keys, recordingPrefix, screenshotKey } from "./recordings"
 import { HttpError, isOver, type Env, type Meeting, type Recording, type Segment } from "./types"
 
 /** The body of `POST /bots` (api.v1 MeetingCreate), the fields that work here. */
@@ -74,10 +74,10 @@ function botOptions(env: Env, ask: BotRequest, passcode?: string): BotOptions {
   const words = (name: "chat_stop_words" | "allowed_languages", most: number): string[] | undefined => {
     const value = ask[name]
     if (value == null) return undefined
-    if (!Array.isArray(value) || value.length > most || value.some((w) => typeof w !== "string" || !w.trim() || w.length > 64)) {
-      throw new HttpError(422, `${name} is a list of at most ${most} words`)
+    if (!Array.isArray(value) || value.length > most || value.some((w) => typeof w !== "string" || !/[\p{L}\p{N}]/u.test(w) || w.length > 64)) {
+      throw new HttpError(422, `${name} is a list of at most ${most} words, each with a letter or a digit`)
     }
-    return value.length ? value : undefined
+    return value.length ? value.map((w) => w.trim()) : undefined
   }
   const text = (name: "bot_name" | "language" | "task" | "chat_notice", most: number): string | undefined => {
     const value = ask[name]
@@ -92,7 +92,8 @@ function botOptions(env: Env, ask: BotRequest, passcode?: string): BotOptions {
   }
   const task = text("task", 16)
   if (task && task !== "transcribe" && task !== "translate") throw new HttpError(422, "task is transcribe or translate")
-  const chatNotice = text("chat_notice", 2000)
+  const chatNotice = text("chat_notice", 2000)?.trim()
+  if (chatNotice === "") throw new HttpError(422, "chat_notice is blank")
   if (ask.chat_notice_first && !chatNotice) throw new HttpError(422, "chat_notice_first needs a chat_notice")
   return {
     botName: text("bot_name", 100) ?? "Vexa",
@@ -232,26 +233,18 @@ export async function joinScreenshot(env: Env, meeting: Meeting): Promise<R2Obje
   return picture
 }
 
-/** Delete what was said and recorded. The meeting stays in the list, marked as erased. */
+/**
+ * Delete what was said and recorded. The meeting stays in the list, marked: `completed`, or `pending` while the relay
+ * can't be reached to end the agent link; that goes on by itself.
+ */
 export async function eraseMeeting(env: Env, meeting: Meeting): Promise<Meeting> {
   if (!isOver(meeting.status)) throw new HttpError(409, "the bot is still in the meeting: stop it first")
   // The bot can still be sending its last words. First nothing more is taken, then what is there goes.
-  await meetings(env).update(meeting.id, { data: { recording: null, join_screenshot: null, artifact_deletion: { state: "pending" } } })
-  await bot(env, meeting.id).erase()
-  for await (const key of keys(env, `meetings/${meeting.id}/`)) await env.RECORDINGS.delete(key)
-  const after = await meetings(env).update(meeting.id, {
-    data: { artifact_deletion: { state: "completed", completed_at: new Date().toISOString() } },
-  })
-  return after ?? meeting
-}
-
-async function* keys(env: Env, prefix: string): AsyncGenerator<string> {
-  for (let cursor: string | undefined; ;) {
-    const page = await env.RECORDINGS.list({ prefix, cursor })
-    for (const object of page.objects) yield object.key
-    if (!page.truncated) return
-    cursor = page.cursor
+  if (!meeting.data.artifact_deletion) {
+    await meetings(env).update(meeting.id, { data: { recording: null, join_screenshot: null, artifact_deletion: { state: "pending" } } })
   }
+  await bot(env, meeting.id).erase(meeting.id)
+  return meetingById(env, meeting.id)
 }
 
 function inMeeting(meeting: Meeting): void {
