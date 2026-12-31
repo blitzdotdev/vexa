@@ -1,0 +1,49 @@
+/** Runs the Worker locally (Cloudflare's own runtime, containers in Docker) for the end-to-end tests. */
+import { spawn } from "node:child_process"
+import { mkdtemp, rm } from "node:fs/promises"
+import { tmpdir } from "node:os"
+import { join } from "node:path"
+import type { TestProject } from "vitest/node"
+
+const PORT = 8797
+
+export default async function setup(project: TestProject): Promise<() => Promise<void>> {
+  const state = await mkdtemp(join(tmpdir(), "vexa-e2e-"))
+  // An Agent Socket relay to test links with (`cd relay && npx wrangler dev`); without one those tests are skipped.
+  const relay = process.env.RELAY_URL ?? ""
+  const dev = spawn("npx", ["wrangler", "dev", "-c", "test/e2e/wrangler.jsonc", "--port", String(PORT), "--persist-to", state,
+    "--var", `AGENT_SOCKET_URL:${relay}`], { detached: true, env: { ...process.env, WRANGLER_SEND_METRICS: "false" } })
+  let log = ""
+  for (const out of [dev.stdout, dev.stderr]) out.on("data", (part) => { log += String(part) })
+  const base = `http://localhost:${PORT}`
+  const stop = async (): Promise<void> => {
+    if (dev.exitCode === null) {
+      const exited = new Promise((r) => dev.once("exit", r))
+      process.kill(-dev.pid!, "SIGTERM")
+      await exited
+    }
+    await rm(state, { recursive: true, force: true })
+  }
+  // The first run pulls the bot's image.
+  for (const until = Date.now() + 600_000; ;) {
+    if (await fetch(`${base}/health`).then((r) => r.ok, () => false)) break
+    if (dev.exitCode !== null || Date.now() > until) {
+      await stop()
+      throw new Error(`wrangler dev did not start:\n${log}`)
+    }
+    await new Promise((r) => setTimeout(r, 500))
+  }
+  project.provide("base", base)
+  project.provide("relay", relay)
+  return async () => {
+    if (process.env.E2E_LOG) console.log(log)
+    await stop()
+  }
+}
+
+declare module "vitest" {
+  export interface ProvidedContext {
+    base: string
+    relay: string
+  }
+}

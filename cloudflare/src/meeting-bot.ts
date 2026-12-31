@@ -15,6 +15,8 @@ const SIGTERM = 15
 const CHECK_EVERY_MS = 60_000
 /** The bot leaves, flushes and reports in under 30 s; after this its container is stopped for it. */
 const STOP_GRACE_MS = 45_000
+/** While the container starts up, nothing in it hears a signal yet, so a bot is asked again until it has gone. */
+const STOP_AGAIN_MS = 2_000
 /** The container outlives this object leaving memory by this much. The check above comes long before. */
 const CONTAINER_IDLE_MS = 30 * 60_000
 /** Agents can still read the end of the meeting on their link for this long. */
@@ -164,14 +166,19 @@ export class MeetingBot extends DurableObject<Env> {
     }
   }
 
-  /** Ask the bot to leave: by command, or by signal while it doesn't listen yet. It reports its end itself. */
+  /** Make the bot leave. It reports its end itself. */
   async stop(): Promise<void> {
     const state = this.state
     if (!state || state.overAt) return
     this.state = { ...state, stopAskedAt: state.stopAskedAt ?? Date.now() }
     if (!this.ctx.container?.running) return this.ended("the bot was not running")
-    if (await this.command({ action: "leave" }) === 0) this.ctx.container.signal(SIGTERM)
-    await this.ctx.storage.setAlarm(Date.now() + STOP_GRACE_MS)
+    await this.askToLeave()
+    await this.ctx.storage.setAlarm(Date.now() + STOP_AGAIN_MS)
+  }
+
+  /** By command, or by signal while the bot doesn't listen yet. It takes both more than once. */
+  private async askToLeave(): Promise<void> {
+    if (await this.command({ action: "leave" }) === 0 && this.ctx.container?.running) this.ctx.container.signal(SIGTERM)
   }
 
   /** The bot's own report of where it is. */
@@ -216,7 +223,7 @@ export class MeetingBot extends DurableObject<Env> {
     if (!state || state.overAt) return
     this.state = { ...state, overAt: Date.now() }
     await this.tellAgents("The meeting is over for the bot. /transcript has all of it; this link stops working in an hour.")
-    // The container ends with the bot. The alarm stops one that doesn't.
+    // The container ends with the bot. The alarm stops one that doesn't, and later closes the link.
     await this.ctx.storage.setAlarm(Date.now() + STOP_GRACE_MS)
   }
 
@@ -226,12 +233,23 @@ export class MeetingBot extends DurableObject<Env> {
     const running = this.ctx.container?.running ?? false
     if (!state.overAt) {
       if (!running) return this.ended("the bot's container ended without a report")
-      if (state.stopAskedAt && Date.now() - state.stopAskedAt >= STOP_GRACE_MS) {
-        await this.ctx.container!.destroy()
-        return this.ended("the bot did not leave in time and was stopped")
+      if (state.stopAskedAt) {
+        if (Date.now() - state.stopAskedAt >= STOP_GRACE_MS) {
+          await this.ctx.container!.destroy()
+          return this.ended("the bot did not leave in time and was stopped")
+        }
+        await this.askToLeave()
+        await this.ctx.storage.setAlarm(Date.now() + STOP_AGAIN_MS)
+        return
       }
       await this.resumeLink()
       await this.ctx.storage.setAlarm(Date.now() + CHECK_EVERY_MS)
+      return
+    }
+    // The bot reports its end first and closes up after it: its container goes only when that has had its time.
+    const endBy = state.overAt + STOP_GRACE_MS
+    if (running && Date.now() < endBy) {
+      await this.ctx.storage.setAlarm(endBy)
       return
     }
     if (running) await this.ctx.container!.destroy()
