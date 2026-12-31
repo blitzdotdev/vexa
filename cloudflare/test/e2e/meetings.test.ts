@@ -375,13 +375,23 @@ test.skipIf(!relay)("an agent in the meeting through its link", async () => {
   await expect.poll(async () => (await tool("/transcript", { after: 3 })).body.lines?.map((l: any) => l.text)).toEqual(["[mock spoke: I am here.]"])
   expect((await tool("/transcript")).body).toMatchObject({ last: 4, lines: [{ n: 1, by: "Anna", text: "Shall we start?" }, {}, { chat: true }, {}] })
   expect((await tool("/status")).body).toMatchObject({ status: "active" })
-  // A line taken back leaves its number behind: an agent that read up to 5 still gets the next one.
+  // An agent that waits has a line the moment it is finished; one that waits in vain gets an empty answer, not a task.
+  const waiting = tool("/transcript", { after: 4, wait: true })
+  await new Promise((r) => setTimeout(r, 1000))
+  const at = Date.now()
+  await stream(say("44", "Ben", "Quick question."))
+  expect((await waiting).body).toMatchObject({ last: 5, lines: [{ n: 5, by: "Ben", text: "Quick question." }] })
+  expect(Date.now() - at).toBeLessThan(1500)
+  const inVain = await tool("/transcript", { after: 5, wait: true })
+  expect([inVain.status, inVain.body.lines, inVain.body.last]).toEqual([200, [], 5])
+  // A line taken back leaves its number behind: an agent that read up to 6 still gets the next one.
   await stream(say("5", "Anna", "Never mind."), { type: "transcript_retract", meeting_id: 1, segment_ids: ["5"] }, say("6", "Anna", "Next topic."))
-  expect((await tool("/transcript", { after: 5 })).body).toMatchObject({ last: 6, lines: [{ n: 6, text: "Next topic." }] })
+  expect((await tool("/transcript", { after: 6 })).body).toMatchObject({ last: 7, lines: [{ n: 7, text: "Next topic." }] })
 
   expect((await tool("/leave")).body.status).toBe("stopping")
   await until(body.meeting.id, "completed")
   await expect.poll(async () => (await tool("/status")).body).toMatchObject({ status: "completed", why: "stopped" })
+  expect((await tool("/transcript", { after: 7, wait: true })).body).toMatchObject({ lines: [], over: true })
   await expect.poll(async () => (await next()).join("\n"), { timeout: 20_000 }).toContain("The meeting is over")
   expect((await call("POST", "/v1/meet", { url: "https://example.com" })).status).toBe(422)
 })

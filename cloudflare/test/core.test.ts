@@ -48,6 +48,10 @@ test("fast transcription is a choice for each bot", async () => {
   expect(started.fast).toBe(true)
   expect(meeting.data.fast_transcription).toBe(true)
   await expect(send({ fast_transcription: "yes" as never })).rejects.toMatchObject({ status: 422 })
+  // Vexa's bot would ignore it there, and nobody would hear of it.
+  for (const meeting_url of ["https://teams.live.com/meet/9361234567890?p=x", "https://meet.jit.si/room"]) {
+    await expect(send({ meeting_url, fast_transcription: true })).rejects.toMatchObject({ status: 422 })
+  }
 })
 
 test("a notice that can't be posted costs no transcript, unless the request says so", async () => {

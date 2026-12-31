@@ -6,7 +6,7 @@
 import { connect, endSession, type Session, type Tool, type ToolCallContext } from "@agent-socket/sdk"
 import type { ChatSend } from "./meeting-bot"
 import { withoutPasscode } from "./meeting-url"
-import type { Meeting, Segment } from "./types"
+import { isOver, type Meeting, type Segment } from "./types"
 
 export interface SavedLink {
   sessionId: string
@@ -19,6 +19,8 @@ export interface SavedLink {
 export interface LinkedBot {
   status(): Promise<Meeting | null>
   lines(after: number): { n: number; segment: Segment }[]
+  /** Until the next line is finished, the bot's meeting is over, or `ms` have passed. */
+  nextLine(ms: number): Promise<void>
   chat(text: string): Promise<string | null>
   chatSend(id: string): ChatSend | null
   speak(text: string): Promise<number>
@@ -30,6 +32,10 @@ const MAX_WAITING = 1000
 const MAX_MESSAGE_CHARS = 16_000
 /** What is said within this time goes out as one message. */
 const GATHER_MS = 300
+/** The relay takes 60 messages a minute. */
+const MESSAGE_EVERY_MS = 1050
+/** How long `/transcript` waits for a line: the relay makes a task of a call that takes 5 s. */
+const WAIT_MS = 4000
 /**
  * The relay holds 500 messages, each for an hour after it was read. So while it holds this many of ours we gather for
  * longer: that adds 180 an hour, 430 in all, and leaves room for what the agents say.
@@ -51,6 +57,7 @@ interface Line {
 export class AgentLink {
   private readonly waiting: Line[] = []
   private saying = false
+  private saidAt = 0
   private closed = false
 
   private constructor(
@@ -125,8 +132,9 @@ export class AgentLink {
         await pause(RETRY_MS)
         continue
       }
-      await pause(this.held.length < QUICK_HELD ? GATHER_MS : GATHER_LONG_MS)
+      await pause(this.held.length < QUICK_HELD ? Math.max(GATHER_MS, this.saidAt + MESSAGE_EVERY_MS - Date.now()) : GATHER_LONG_MS)
       const lines = takeMessage(this.waiting)
+      this.saidAt = Date.now()
       const outcome = await this.sayOnce(message(lines))
       if (typeof outcome === "number") {
         this.held.push({ n: outcome })
@@ -220,14 +228,21 @@ function tools(bot: LinkedBot): Tool[] {
     },
     {
       path: "/transcript",
-      description: "What was said, from the start or after line number `after`. Returns {lines: [{n, by, text, at, chat?}], last}; pass `last` as `after` to go on. At most 500 lines a call.",
-      input_schema: { type: "object", properties: { after: { type: "integer", minimum: 0 } } },
-      handler: ({ body }) => {
-        const after = Number((json(body) as { after?: unknown }).after ?? 0)
-        const lines = bot.lines(Number.isFinite(after) ? after : 0).map(({ n, segment: s }) => ({
+      description: "What was said, from the start or after line number `after`. Returns {lines: [{n, by, text, at, chat?}], last}; pass `last` as `after` to go on. At most 500 lines a call. With `wait: true` a call with nothing new holds on for up to 4 s and answers as soon as a line is there: the quickest way to follow a conversation. `over: true`: the bot has left, nothing more comes.",
+      input_schema: { type: "object", properties: { after: { type: "integer", minimum: 0 }, wait: { type: "boolean" } } },
+      handler: async ({ body }) => {
+        const ask = json(body) as { after?: unknown; wait?: unknown }
+        const after = Number.isFinite(Number(ask.after)) ? Number(ask.after ?? 0) : 0
+        let found = bot.lines(after)
+        if (!found.length && ask.wait === true) {
+          await bot.nextLine(WAIT_MS)
+          found = bot.lines(after)
+        }
+        const lines = found.map(({ n, segment: s }) => ({
           n, by: s.speaker, text: s.text, at: s.absolute_start_time, ...(s.source === "chat" ? { chat: true } : {}),
         }))
-        return { status: 200, body: { lines, last: lines.at(-1)?.n ?? after } }
+        const over = lines.length < 500 && isOver((await bot.status())?.status ?? "completed")
+        return { status: 200, body: { lines, last: lines.at(-1)?.n ?? after, ...(over ? { over } : {}) } }
       },
     },
     {
@@ -272,6 +287,7 @@ const briefing = (m: Meeting): string => `# A bot in a meeting
 "${m.data.bot_name}" is a bot in this meeting: ${withoutPasscode(m.constructed_meeting_url)}. Through it you hear the meeting and can take part.
 
 - **Listen:** \`GET $BASE/read?wait=true\`, then again with \`after=<last>\`. A message is what one person said, with their name in \`by\`; when several spoke in quick turns, it has no \`by\` and each line starts with the name. "(chat)" after a name: written in the meeting's chat. "(bot)": the bot's own news, such as waiting to be let in, in the meeting, over.
+- **Talk with the meeting:** when every second counts, call \`/transcript\` with \`{"after": <last>, "wait": true}\` again and again instead. It answers the moment a line is finished; \`/read\` puts lines together, for up to 20 seconds once much has been said.
 - **Catch up:** \`/transcript\` has everything from the start.
 - **Take part:** \`/chat\` writes in the meeting's chat; \`/speak\` says something aloud, if the bot has a voice.
 - **Leave:** \`/leave\`. The link works for an hour after the meeting.

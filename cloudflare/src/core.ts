@@ -39,6 +39,10 @@ export async function sendBot(env: Env, ask: BotRequest): Promise<{ meeting: Mee
   if (unknown.length) throw new HttpError(422, `not supported here: ${unknown.join(", ")}`)
   const target = meetingTarget(ask)
   const options = botOptions(env, ask, target.passcode)
+  // Vexa's bot reads this setting only there.
+  if (options.fast && target.platform !== "google_meet" && target.platform !== "zoom") {
+    throw new HttpError(422, `fast_transcription works on Google Meet and Zoom, not on ${target.platform}`)
+  }
   const limit = Number(env.MAX_BOTS) || 5
   const { created, running } = await meetings(env).create({
     platform: target.platform, nativeId: target.nativeId, url: target.url,

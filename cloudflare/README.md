@@ -28,7 +28,9 @@ npm install && npx wrangler secret put API_KEY && npm run deploy
 curl -X POST "$VEXA/v1/meet" -H "X-API-Key: $API_KEY" -d '{"url": "https://meet.google.com/abc-defg-hij", "name": "Notes"}'
 ```
 
-The answer has a `link` ([Agent Socket](https://agentsocket.dev)) and a `paste`, a line to give to any agent. On that link the agent hears the meeting (`/read?wait=true`, with who said it), catches up (`/transcript`), writes in the chat (`/chat`), speaks (`/speak`, if you sent `"voice_agent_enabled": true`) and leaves (`/leave`). For an agent that talks with the meeting, send `"fast_transcription": true`: each line is transcribed once instead of twice and comes some seconds sooner, with a few more mistakes. Several agents can share the link. It stops working an hour after the meeting. Asking again for the same meeting gives the same link.
+The answer has a `link` ([Agent Socket](https://agentsocket.dev)) and a `paste`, a line to give to any agent. On that link the agent hears the meeting (`/read?wait=true`, with who said it), catches up (`/transcript`), writes in the chat (`/chat`), speaks (`/speak`, if you sent `"voice_agent_enabled": true`) and leaves (`/leave`). Several agents can share the link. It stops working an hour after the meeting. Asking again for the same meeting gives the same link.
+
+For an agent that talks with the meeting, send `"fast_transcription": true` (Google Meet and Zoom). The bot then passes on its first transcription of each stretch of speech, without the second one that corrects it and joins it to whole sentences: lines come some seconds sooner, but as short pieces of a few words, with a few more mistakes. Let such an agent follow with `/transcript` and `"wait": true`, which answers the moment a line is finished; `/read` puts lines together, for up to 20 seconds once much has been said.
 
 The transcript passes through the relay in `AGENT_SOCKET_URL` only if you ask for a link. [You can run your own](https://github.com/blitzdotdev/agent-socket/blob/master/docs/self-hosting.md).
 
@@ -66,7 +68,7 @@ In `wrangler.jsonc`, or in the Worker's settings:
 | `TRANSCRIPTION_SERVICE_URL`, `TRANSCRIPTION_SERVICE_TOKEN` | an OpenAI-compatible speech service in place of Workers AI. The bot then gets the token |
 | `BOT_HIDE_AUTOMATION` | `false`: the browser doesn't hide that it is automated, as [Vexa does by default](../README.md#or-self-host-the-whole-stack); Meet may then refuse more guests |
 
-**Cost**, from Cloudflare's list prices: about $0.15 for an hour of meeting (`standard-3` with one of its two CPUs busy), plus $0.03 for each hour of sound sent to Whisper. The Workers Paid plan includes some of both.
+**Cost**, from Cloudflare's list prices: about $0.15 for an hour of meeting (`standard-3` with one of its two CPUs busy), plus $0.05 to $0.08 for each hour that people talk: Whisper costs $0.03 an hour, and the bot sends most sound two or three times. The Workers Paid plan includes some of both.
 
 **Privacy.** The bot is in the meeting under the name you give it: tell people, or let it say so itself with `chat_notice`, a text for the meeting's chat. As in Vexa, the bot starts at once and stays also when the notice can't be posted, so check that it shows. With `"chat_notice_first": true` nothing is transcribed or recorded before the notice is posted, and a bot that can't post it leaves. Agents see the meeting's link without its passcode. Transcripts stay in your account until you delete them; deleting (`DELETE /meetings/{id}`) says `pending` for as long as the relay can't be reached to end the meeting's agent link. Vexa's raw debugging copy of the sound is off.
 

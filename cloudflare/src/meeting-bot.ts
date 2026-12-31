@@ -110,6 +110,8 @@ export class MeetingBot extends DurableObject<Env> {
   private readonly sql = this.ctx.storage.sql
   private readonly meetings = this.env.MEETINGS.get(this.env.MEETINGS.idFromName("all"))
   private link?: Promise<AgentLink>
+  /** Agents waiting for the next line. */
+  private readonly waiting = new Set<() => void>()
 
   constructor(ctx: DurableObjectState, env: Env) {
     super(ctx, env)
@@ -313,6 +315,7 @@ export class MeetingBot extends DurableObject<Env> {
     const state = this.state
     if (!state || state.overAt) return
     this.state = { ...state, overAt: Date.now() }
+    this.wake()
     await this.tellAgents("The meeting is over for the bot. /transcript has all of it; this link stops working in an hour.")
     // The container ends with the bot. The alarm stops one that doesn't, and later closes the link.
     await this.ctx.storage.setAlarm(Date.now() + SIGNAL_GRACE_MS)
@@ -439,6 +442,7 @@ export class MeetingBot extends DurableObject<Env> {
       speakers.set(key, confirmed)
       if (segment.completed && !known?.completed) lines.push(segment)
     }
+    if (lines.length) this.wake()
     await this.tellListeners(speakers)
     for (const line of lines) await this.tellAgents(line.text, line)
   }
@@ -482,6 +486,24 @@ export class MeetingBot extends DurableObject<Env> {
     return this.sql.exec<{ seq: number; json: string }>(
       "SELECT seq, json FROM segments WHERE completed = 1 AND seq > ? ORDER BY seq LIMIT ?", after, limit)
       .toArray().map((row) => ({ n: row.seq, segment: parse(row) }))
+  }
+
+  /** Until the next line is finished or the meeting is over for the bot, at most `ms`. */
+  private nextLine(ms: number): Promise<void> {
+    if (this.state?.overAt) return Promise.resolve()
+    return new Promise((resolve) => {
+      const done = (): void => {
+        clearTimeout(timer)
+        this.waiting.delete(done)
+        resolve()
+      }
+      const timer = setTimeout(done, ms)
+      this.waiting.add(done)
+    })
+  }
+
+  private wake(): void {
+    for (const done of [...this.waiting]) done()
   }
 
   // ── the recording ──
@@ -565,6 +587,7 @@ export class MeetingBot extends DurableObject<Env> {
       bot: {
         status: async () => this.meetings.get(meeting.id),
         lines: (after) => this.lines(after),
+        nextLine: (ms) => this.nextLine(ms),
         chat: (text) => this.chat(text),
         chatSend: (id) => this.chatSend(id),
         speak: (text) => this.command({ action: "speak", text, id: crypto.randomUUID() }),
