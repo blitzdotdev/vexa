@@ -5,7 +5,7 @@
   "type": "module",
   "scripts": {
     "dev": "wrangler dev",
-    "deploy": "d() { wrangler deploy \"$@\" || wrangler deploy \"$@\"; }; d",
+    "deploy": "node scripts/deploy.mjs",
     "check": "tsc --noEmit",
     "test": "vitest run --project unit",
     "test:e2e": "vitest run --project e2e",

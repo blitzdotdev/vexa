@@ -30,7 +30,7 @@ curl -X POST "$VEXA/v1/meet" -H "X-API-Key: $API_KEY" -d '{"url": "https://meet.
 
 The answer has a `link` ([Agent Socket](https://agentsocket.dev)) and a `paste`, a line to give to any agent. On that link the agent hears the meeting (`/read?wait=true`, with who said it), catches up (`/transcript`), writes in the chat (`/chat`), speaks (`/speak`, if you sent `"voice_agent_enabled": true`) and leaves (`/leave`). Several agents can share the link. It stops working an hour after the meeting. Asking again for the same meeting gives the same link.
 
-For an agent that talks with the meeting, send `"fast_transcription": true` (Google Meet and Zoom). The bot then passes on its first transcription of each stretch of speech, without the second one that corrects it and joins it to whole sentences: lines come some seconds sooner, but as short pieces of a few words, with a few more mistakes. Let such an agent follow with `/transcript` and `"wait": true`, which answers the moment a line is finished; `/read` puts lines together, for up to 20 seconds once much has been said.
+For an agent that talks with the meeting, send `"fast_transcription": true` (Google Meet and Zoom). The bot then passes on its first transcription of each stretch of speech, without the second one that corrects it and joins it to whole sentences: lines come some seconds sooner, but as short pieces of a few words, with a few more mistakes. Let such an agent follow with `/listen`, which answers the moment a line is finished; `/read` puts lines together, for up to 20 seconds once much has been said.
 
 The transcript passes through the relay in `AGENT_SOCKET_URL` only if you ask for a link. [You can run your own](https://github.com/blitzdotdev/agent-socket/blob/master/docs/self-hosting.md).
 

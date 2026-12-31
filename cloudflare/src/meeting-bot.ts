@@ -587,6 +587,7 @@ export class MeetingBot extends DurableObject<Env> {
       bot: {
         status: async () => this.meetings.get(meeting.id),
         lines: (after) => this.lines(after),
+        lastLine: () => this.ctx.storage.kv.get<number>("seq") ?? 0,
         nextLine: (ms) => this.nextLine(ms),
         chat: (text) => this.chat(text),
         chatSend: (id) => this.chatSend(id),
