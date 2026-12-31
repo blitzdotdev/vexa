@@ -99,7 +99,7 @@ A new Vexa release is a new image tag, as long as the contracts between the bot 
 scripts/update-vexa.sh v1.0.3
 ```
 
-It merges the release into the fork, changes the tag and runs the tests. This fork only adds this folder, so upstream's changes don't conflict with ours. If you deployed with the button you have only this folder: change the tag in `container/Dockerfile`.
+It merges the release into the fork, changes the tag and runs the tests. This fork only adds this folder and `.github/README.md`, so upstream's changes don't conflict with ours. If you deployed with the button you have only this folder: change the tag in `container/Dockerfile`.
 
 ## Develop
 
