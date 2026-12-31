@@ -1,5 +1,5 @@
 /** Runs the Worker locally (Cloudflare's own runtime, containers in Docker) for the end-to-end tests. */
-import { spawn } from "node:child_process"
+import { spawn, spawnSync } from "node:child_process"
 import { mkdtemp, rm } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
@@ -10,6 +10,9 @@ const PORT = 8797
 const RELAY_DOOR = 8796
 
 export default async function setup(project: TestProject): Promise<() => Promise<void>> {
+  // The first run pulls Vexa's image.
+  const built = spawnSync("docker", ["build", "-t", "vexa-cloudflare:e2e", "container"], { encoding: "utf8" })
+  if (built.status !== 0) throw new Error(`the image was not built:\n${built.stderr || built.error}`)
   const state = await mkdtemp(join(tmpdir(), "vexa-e2e-"))
   // An Agent Socket relay to test links with (`cd relay && npx wrangler dev`); without one those tests are skipped.
   const relay = process.env.RELAY_URL ?? ""
@@ -26,8 +29,7 @@ export default async function setup(project: TestProject): Promise<() => Promise
     }
     await rm(state, { recursive: true, force: true })
   }
-  // The first run pulls the bot's image.
-  for (const until = Date.now() + 600_000; ;) {
+  for (const until = Date.now() + 120_000; ;) {
     if (await fetch(`${base}/health`).then((r) => r.ok, () => false)) break
     if (dev.exitCode !== null || Date.now() > until) {
       await stop()

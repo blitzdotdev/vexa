@@ -4,7 +4,7 @@ Send a bot to a Google Meet, Teams, Zoom or Jitsi meeting, read what is said whi
 
 [![Deploy to Cloudflare](https://deploy.workers.cloudflare.com/button)](https://deploy.workers.cloudflare.com/?url=https://github.com/blitzdotdev/vexa/tree/main/cloudflare)
 
-This is a folder in a fork of [Vexa](https://github.com/Vexa-ai/vexa) (Apache-2.0). The bot is Vexa's published image, unchanged. The services around it are replaced by one small Worker.
+This is a folder in a fork of [Vexa](https://github.com/Vexa-ai/vexa) (Apache-2.0). The bot is Vexa's published image: the same files, in smaller layers that Cloudflare's registry takes in time, and without the browsers it doesn't use. The services around it are replaced by one small Worker.
 
 > **Not tried in a live meeting yet.** The tests run whole meetings locally with Vexa's own stand-in for the browser. Still open until the first real deploy: whether a Cloudflare container lets a meeting's sound through (WebRTC over UDP), whether Meet lets a guest in from Cloudflare's addresses, and how much CPU an hour takes.
 

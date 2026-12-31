@@ -1,6 +1,6 @@
 #!/bin/bash
 # Take in a Vexa release: merge its tag, use its bot image, run the tests. Commits the merge; leaves the new tag in the
-# Dockerfiles uncommitted, for you to look at with the test results.
+# Dockerfile uncommitted, for you to look at with the test results.
 set -euo pipefail
 
 tag="${1:?usage: scripts/update-vexa.sh <tag of a release, e.g. v1.0.3>}"
@@ -13,8 +13,8 @@ if [ "$(git rev-parse --is-shallow-repository)" = true ]; then git fetch --unsha
 git fetch https://github.com/Vexa-ai/vexa "refs/tags/$tag:refs/tags/$tag"
 git merge --no-edit "$tag"
 
-sed -i.bak "s#^FROM vexaai/vexa-bot:.*#FROM vexaai/vexa-bot:$tag#" container/Dockerfile test/e2e/Dockerfile
-rm container/Dockerfile.bak test/e2e/Dockerfile.bak
+sed -i.bak "s#^ARG VEXA=.*#ARG VEXA=$tag#" container/Dockerfile
+rm container/Dockerfile.bak
 
 npm install
 npm run check
