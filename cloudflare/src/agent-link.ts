@@ -5,6 +5,7 @@
  */
 import { connect, type Session, type Tool, type ToolCallContext } from "@agent-socket/sdk"
 import type { ChatSend } from "./meeting-bot"
+import { withoutPasscode } from "./meeting-url"
 import type { Meeting, Segment } from "./types"
 
 export interface SavedLink {
@@ -53,9 +54,14 @@ export class AgentLink {
   private closed = false
 
   private constructor(
-    private readonly session: Session, readonly url: string, private readonly botName: string,
+    private readonly session: Session, private address: string, private readonly botName: string,
     private held: NonNullable<SavedLink["held"]>, private readonly save: (held: SavedLink["held"]) => void,
   ) {}
+
+  /** What to give to an agent. It changes if the relay loses the session. */
+  get url(): string {
+    return this.address
+  }
 
   /** Once closed, the link stays forgotten. */
   private keep(): void {
@@ -91,6 +97,7 @@ export class AgentLink {
         url = (url && tokensRemapped.get(url)) ?? url
         // A new session holds nothing yet, and counts its messages from 1 again.
         if (link && sessionId !== priorSessionId) link.held = []
+        if (link && url) link.address = url
         keep(session, link?.held)
       },
     })
@@ -195,7 +202,7 @@ function tools(bot: LinkedBot): Tool[] {
       handler: async () => {
         const m = await bot.status()
         return m
-          ? { status: 200, body: { status: m.status, meeting: m.constructed_meeting_url, platform: m.platform, started: m.start_time, ended: m.end_time, ...(m.completion_reason ? { why: m.completion_reason } : {}), ...(m.data.reason ? { details: m.data.reason } : {}) } }
+          ? { status: 200, body: { status: m.status, meeting: withoutPasscode(m.constructed_meeting_url), platform: m.platform, started: m.start_time, ended: m.end_time, ...(m.completion_reason ? { why: m.completion_reason } : {}), ...(m.data.reason ? { details: m.data.reason } : {}) } }
           : refuse(404, "the meeting was deleted")
       },
     },
@@ -250,7 +257,7 @@ function tools(bot: LinkedBot): Tool[] {
 
 const briefing = (m: Meeting): string => `# A bot in a meeting
 
-"${m.data.bot_name}" is a bot in this meeting: ${m.constructed_meeting_url}. Through it you hear the meeting and can take part.
+"${m.data.bot_name}" is a bot in this meeting: ${withoutPasscode(m.constructed_meeting_url)}. Through it you hear the meeting and can take part.
 
 - **Listen:** \`GET $BASE/read?wait=true\`, then again with \`after=<last>\`. A message is what one person said, with their name in \`by\`; when several spoke in quick turns, it has no \`by\` and each line starts with the name. "(chat)" after a name: written in the meeting's chat. "(bot)": the bot's own news, such as waiting to be let in, in the meeting, over.
 - **Catch up:** \`/transcript\` has everything from the start.

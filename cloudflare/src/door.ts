@@ -55,24 +55,20 @@ export class BotDoor extends WorkerEntrypoint<Env, { bot: string; meetingId: num
     const format = /^[a-z0-9]{1,8}$/.exec(told.format ?? String(form.get("media_format") ?? "webm"))?.[0] ?? "webm"
 
     const { meetingId } = this.ctx.props
-    // The last chunk can be empty: it only says that the recording is complete.
-    if (file.size > 0) {
-      await this.env.RECORDINGS.put(`${recordingPrefix(meetingId)}${String(seq).padStart(6, "0")}.${format}`, file.stream())
-    }
-    const meetings = this.env.MEETINGS.get(this.env.MEETINGS.idFromName("all"))
-    const before = (await meetings.get(meetingId))?.data.recording
-    const recording: Recording = {
-      format,
-      chunks: Math.max(before?.chunks ?? 0, file.size > 0 ? seq + 1 : seq),
-      bytes: (before?.bytes ?? 0) + file.size,
-      // Each upload tells all of them so far. A chunk sent again late knows of fewer.
-      parts: longer(before?.parts ?? [0], told.parts?.map((p) => p.chunk_seq)),
-      gaps: longer(before?.gaps ?? [], told.gaps),
-      complete: (before?.complete ?? false) || form.get("is_final") === "true",
-      created_at: before?.created_at ?? new Date().toISOString(),
-    }
-    await meetings.update(meetingId, { data: { recording } })
+    const key = `${recordingPrefix(meetingId)}${String(seq).padStart(6, "0")}.${format}`
+    if (file.size > 0) await this.env.RECORDINGS.put(key, file.stream())
+    const kept = await this.bot().recorded(meetingId, {
+      seq, bytes: file.size, format, final: form.get("is_final") === "true",
+      parts: told.parts?.map((p) => p.chunk_seq), gaps: told.gaps,
+    })
+    if (!kept) return this.deleted(key)
     return Response.json({ status: "ok", recording_id: meetingId })
+  }
+
+  /** The meeting was deleted while this was on its way. */
+  private async deleted(key: string): Promise<Response> {
+    await this.env.RECORDINGS.delete(key)
+    return Response.json({ detail: "the meeting was deleted" }, { status: 410 })
   }
 
   /** The bot's screen when it didn't get in. */
@@ -81,11 +77,11 @@ export class BotDoor extends WorkerEntrypoint<Env, { bot: string; meetingId: num
     if (!isFile(file)) return Response.json({ detail: "file is needed" }, { status: 422 })
     const key = screenshotKey(this.ctx.props.meetingId)
     await this.env.RECORDINGS.put(key, file.stream(), { httpMetadata: { contentType: "image/png" } })
+    if (await this.bot().erased) return this.deleted(key)
     const meetings = this.env.MEETINGS.get(this.env.MEETINGS.idFromName("all"))
     await meetings.update(this.ctx.props.meetingId, { data: { join_screenshot: `/meetings/${this.ctx.props.meetingId}/join-screenshot` } })
     return Response.json({ key })
   }
 }
 
-const longer = <T>(known: T[], told: T[] | undefined): T[] => told && told.length >= known.length ? told : known
 const isFile = (part: unknown): part is File => typeof part === "object" && part !== null

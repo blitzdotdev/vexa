@@ -42,13 +42,15 @@ export interface MeetingData {
   transcribe_enabled?: boolean
   recording_enabled?: boolean
   voice_agent_enabled?: boolean
+  chat_notice_first?: boolean
   /** Why it ended, in words, and how the bot's process ended. */
   reason?: string
   exit_code?: number
   recording?: Recording | null
   /** Where the picture of a bot that didn't get in can be read. */
   join_screenshot?: string | null
-  artifact_deletion?: { state: "completed"; completed_at: string }
+  /** What was said and recorded is deleted, or being deleted. */
+  artifact_deletion?: { state: "pending" } | { state: "completed"; completed_at: string }
 }
 
 export interface Recording {

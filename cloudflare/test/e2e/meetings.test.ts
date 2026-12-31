@@ -119,7 +119,7 @@ test("a meeting from start to end", async () => {
 test("commands reach the bot, and stop ends it", async () => {
   // Every option at once: the bot refuses a configuration that breaks its contract, so being in the meeting is the proof.
   const { id, at } = await send("immediate-stop", {
-    voice_agent_enabled: true, language: "en", task: "transcribe", allowed_languages: ["en", "de"], chat_notice: "A bot is listening.",
+    voice_agent_enabled: true, language: "en", task: "transcribe", allowed_languages: ["en", "de"], chat_notice: "A bot is listening.", chat_notice_first: true,
     chat_stop_words: ["stop bot"], automatic_leave: { max_wait_for_admission: 60000, max_time_left_alone: 60000, no_one_joined_timeout: 60000, max_bot_time: 600000 },
   })
   expect((await call("POST", `/bots/${at}/chat`, { text: "too early" })).status).toBe(409)
@@ -207,6 +207,8 @@ test("a recording whose recorder had to start again is two files", async () => {
     }
     const again = { parts: [{ chunk_seq: 0, started_at_ms: 1 }, { chunk_seq: 2, started_at_ms: 9 }], gaps: [{ start_ms: 5, end_ms: 9, reason: "recorder_error" }] }
     await send(0, "one-"); await send(1, "two"); await send(2, "three-", again); await send(3, "four", again); await send(1, "TWO")`)
+  // 4 + 3 + 6 + 4: the chunk that came twice counts once.
+  expect((await call("GET", `/meetings/${id}`)).body.data.recording).toMatchObject({ chunks: 4, bytes: 17 })
   expect((await call("GET", `/recordings/${id}`)).body).toMatchObject({ status: "in_progress", incomplete: true, media_files: [{ id: 1 }, { id: 2 }] })
   const file = async (n: number) => {
     const res = await fetch(`${base}/recordings/${id}/media/${n}/raw`, { headers: { "x-api-key": "test-key" } })
@@ -217,6 +219,25 @@ test("a recording whose recorder had to start again is two files", async () => {
   await call("DELETE", `/bots/${at}`)
   await until(id, "completed")
   expect((await call("GET", `/recordings/${id}`)).body).toMatchObject({ status: "completed", incomplete: true, gaps: [{ reason: "recorder_error" }] })
+})
+
+test("what is deleted stays deleted, also while the bot goes on sending", async () => {
+  const { id, at } = await send("", { platform: undefined, native_meeting_id: undefined, meeting_url: "https://zoom.us/j/81234567890?pwd=s3cret", bot_name: "talks on" })
+    .then(({ id }) => ({ id, at: "zoom/81234567890" }))
+  await until(id, "completed")
+  const stored = async (): Promise<string[]> => (await (await fetch(`${base}/test/bucket`)).json() as string[]).filter((key) => key.startsWith(`meetings/${id}/`))
+  await expect.poll(async () => (await stored()).length).toBeGreaterThan(10)
+  const { status, body } = await call("DELETE", `/meetings/${id}`)
+  expect(status).toBe(200)
+  api("MeetingResponse", body)
+  for (let i = 0; i < 8; i++) {
+    const now = (await call("GET", `/meetings/${id}`)).body
+    expect(now.data).toMatchObject({ artifact_deletion: { state: "completed" }, recording: null, join_screenshot: null })
+    expect(JSON.stringify(now)).not.toContain("s3cret")
+    expect((await call("GET", `/transcripts/${at}`)).body.segments).toEqual([])
+    expect(await stored()).toEqual([])
+    await new Promise((r) => setTimeout(r, 400))
+  }
 })
 
 test("a bot stopped before it is in the meeting", async () => {
@@ -288,6 +309,7 @@ test("the key, and requests that ask for what isn't there", async () => {
   expect(await call("POST", "/bots", { meeting_url: "https://meet.google.com/abc-defg-hij", authenticated: true }))
     .toEqual({ status: 422, body: { detail: "not supported here: authenticated" } })
   expect((await call("POST", "/bots", { meeting_url: "https://meet.google.com/abc-defg-hij", bot_name: 7 })).status).toBe(422)
+  expect((await call("POST", "/bots", { meeting_url: "https://meet.google.com/abc-defg-hij", chat_notice_first: true })).status).toBe(422)
 })
 
 test.skipIf(!relay)("an agent in the meeting through its link", async () => {

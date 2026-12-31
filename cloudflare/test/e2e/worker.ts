@@ -1,6 +1,16 @@
 /** The Worker as deployed, plus stand-ins for what a local run doesn't have. */
 import { WorkerEntrypoint } from "cloudflare:workers"
-export { default, BotDoor, MeetingBot, Meetings } from "../../src/index"
+import worker from "../../src/index"
+import type { Env } from "../../src/types"
+export { BotDoor, MeetingBot, Meetings } from "../../src/index"
+
+export default {
+  /** The Worker, and what is in the bucket. */
+  async fetch(request, env): Promise<Response> {
+    if (new URL(request.url).pathname !== "/test/bucket") return worker.fetch(request as never, env)
+    return Response.json((await env.RECORDINGS.list()).objects.map((o) => o.key))
+  },
+} satisfies ExportedHandler<Env>
 
 /** Workers AI: it answers what it was asked, so a test can see it. */
 export class FakeAI extends WorkerEntrypoint {

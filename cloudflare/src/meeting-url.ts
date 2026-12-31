@@ -78,6 +78,12 @@ export function meetingTarget(ask: {
   throw new HttpError(422, `${platform} needs the whole meeting_url`)
 }
 
+/** The link without what lets somebody in: passcodes and tokens are in its query. What agents and old meetings show. */
+export function withoutPasscode(link: string): string {
+  const url = URL.parse(link)
+  return url ? url.origin + url.pathname : ""
+}
+
 const meet = (code: string): MeetingTarget =>
   ({ platform: "google_meet", nativeId: code, url: `https://meet.google.com/${code}` })
 

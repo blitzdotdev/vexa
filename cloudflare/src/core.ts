@@ -18,12 +18,13 @@ export interface BotRequest {
   transcribe_enabled?: boolean | null
   voice_agent_enabled?: boolean | null
   chat_notice?: string | null
+  chat_notice_first?: boolean | null
   chat_stop_words?: string[] | null
   automatic_leave?: Record<string, number | null> | null
 }
 
 const FIELDS = new Set(["platform", "native_meeting_id", "meeting_url", "passcode", "bot_name", "language",
-  "allowed_languages", "task", "recording_enabled", "transcribe_enabled", "voice_agent_enabled", "chat_notice",
+  "allowed_languages", "task", "recording_enabled", "transcribe_enabled", "voice_agent_enabled", "chat_notice", "chat_notice_first",
   "chat_stop_words", "automatic_leave"])
 
 export const meetings = (env: Env) => env.MEETINGS.get(env.MEETINGS.idFromName("all"))
@@ -41,7 +42,7 @@ export async function sendBot(env: Env, ask: BotRequest): Promise<{ meeting: Mee
     platform: target.platform, nativeId: target.nativeId, url: target.url,
     data: {
       bot_name: options.botName, transcribe_enabled: options.transcribe, recording_enabled: options.record,
-      voice_agent_enabled: options.voice,
+      voice_agent_enabled: options.voice, ...(options.chatNoticeFirst ? { chat_notice_first: true } : {}),
     },
   }, limit)
   if (running) return { meeting: running, running: true }
@@ -52,7 +53,12 @@ export async function sendBot(env: Env, ask: BotRequest): Promise<{ meeting: Mee
     await stopBot(env, created)
     throw new HttpError(503, `the bot could not be started: ${String(e)}`)
   }
-  return { meeting: await meetingById(env, created.id), running: false }
+  const meeting = await meetingById(env, created.id)
+  // Somebody who stopped it meanwhile knows; whoever sent it has to hear that it never went.
+  if (meeting.status === "failed" && meeting.completion_reason !== "stopped") {
+    throw new HttpError(503, `the bot could not be started: ${meeting.data.reason ?? "no reason given"} (meeting ${meeting.id})`)
+  }
+  return { meeting, running: false }
 }
 
 function botOptions(env: Env, ask: BotRequest, passcode?: string): BotOptions {
@@ -79,13 +85,15 @@ function botOptions(env: Env, ask: BotRequest, passcode?: string): BotOptions {
     if (typeof value !== "string" || value.length > most) throw new HttpError(422, `${name} is a text of at most ${most} characters`)
     return value
   }
-  const flag = (name: "transcribe_enabled" | "recording_enabled" | "voice_agent_enabled", fallback: boolean): boolean => {
+  const flag = (name: "transcribe_enabled" | "recording_enabled" | "voice_agent_enabled" | "chat_notice_first", fallback: boolean): boolean => {
     const value = ask[name] ?? fallback
     if (typeof value !== "boolean") throw new HttpError(422, `${name} is true or false`)
     return value
   }
   const task = text("task", 16)
   if (task && task !== "transcribe" && task !== "translate") throw new HttpError(422, "task is transcribe or translate")
+  const chatNotice = text("chat_notice", 2000)
+  if (ask.chat_notice_first && !chatNotice) throw new HttpError(422, "chat_notice_first needs a chat_notice")
   return {
     botName: text("bot_name", 100) ?? "Vexa",
     passcode,
@@ -95,7 +103,9 @@ function botOptions(env: Env, ask: BotRequest, passcode?: string): BotOptions {
     transcribe: flag("transcribe_enabled", true),
     record: flag("recording_enabled", env.RECORDING_ENABLED === "true"),
     voice: flag("voice_agent_enabled", false),
-    chatNotice: text("chat_notice", 2000),
+    chatNotice,
+    // Vexa's own default is false: the bot starts at once and stays when it can't post. Who asks for a notice means it.
+    chatNoticeFirst: flag("chat_notice_first", chatNotice !== undefined),
     chatStopWords: words("chat_stop_words", 20),
     automaticLeave: {
       waitingRoomTimeout: ms("max_wait_for_admission", "waiting_room_timeout") ?? 300_000,
@@ -225,10 +235,12 @@ export async function joinScreenshot(env: Env, meeting: Meeting): Promise<R2Obje
 /** Delete what was said and recorded. The meeting stays in the list, marked as erased. */
 export async function eraseMeeting(env: Env, meeting: Meeting): Promise<Meeting> {
   if (!isOver(meeting.status)) throw new HttpError(409, "the bot is still in the meeting: stop it first")
+  // The bot can still be sending its last words. First nothing more is taken, then what is there goes.
+  await meetings(env).update(meeting.id, { data: { recording: null, join_screenshot: null, artifact_deletion: { state: "pending" } } })
   await bot(env, meeting.id).erase()
   for await (const key of keys(env, `meetings/${meeting.id}/`)) await env.RECORDINGS.delete(key)
   const after = await meetings(env).update(meeting.id, {
-    data: { recording: null, join_screenshot: null, artifact_deletion: { state: "completed", completed_at: new Date().toISOString() } },
+    data: { artifact_deletion: { state: "completed", completed_at: new Date().toISOString() } },
   })
   return after ?? meeting
 }

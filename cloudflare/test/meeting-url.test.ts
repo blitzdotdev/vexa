@@ -1,5 +1,5 @@
 import { expect, test } from "vitest"
-import { meetingTarget, parseMeetingUrl } from "../src/meeting-url"
+import { meetingTarget, parseMeetingUrl, withoutPasscode } from "../src/meeting-url"
 
 test.each([
   ["https://meet.google.com/abc-defg-hij?authuser=1", "google_meet", "abc-defg-hij", "https://meet.google.com/abc-defg-hij"],
@@ -24,6 +24,14 @@ test("the passcode comes from the link unless it is given", () => {
   const link = "https://us02web.zoom.us/j/81234567890?pwd=inlink"
   expect(meetingTarget({ meeting_url: link }).passcode).toBe("inlink")
   expect(meetingTarget({ meeting_url: link, passcode: "given" }).passcode).toBe("given")
+})
+
+test.each([
+  ["https://us02web.zoom.us/j/81234567890?pwd=s3cret#success", "https://us02web.zoom.us/j/81234567890"],
+  ["https://teams.live.com/meet/9361234567890?p=s3cret", "https://teams.live.com/meet/9361234567890"],
+  ["https://me:s3cret@meet.example.org/daily?jwt=s3cret", "https://meet.example.org/daily"],
+])("%s without its passcode", (link, shown) => {
+  expect(withoutPasscode(link)).toBe(shown)
 })
 
 test("a platform and an id are enough for Google Meet and numbered Teams meetings", () => {

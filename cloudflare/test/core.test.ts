@@ -1,0 +1,53 @@
+import { beforeEach, expect, test, vi } from "vitest"
+import { sendBot, type BotRequest } from "../src/core"
+import type { BotOptions } from "../src/meeting-bot"
+import type { Env, Meeting, MeetingPatch } from "../src/types"
+
+vi.mock("cloudflare:workers", () => ({ WorkerEntrypoint: class {}, DurableObject: class {} }))
+
+let meeting: Meeting
+let started: BotOptions
+/** What starting the bot's container comes to. */
+let start: () => void
+
+const env = {
+  MEETINGS: {
+    idFromName: () => "all",
+    get: () => ({
+      create: async (ask: { data: Meeting["data"] }) => ({ created: (meeting = { id: 1, status: "requested", completion_reason: null, data: ask.data } as Meeting) }),
+      get: async () => meeting,
+      update: async (_: number, patch: MeetingPatch) => { meeting = { ...meeting, ...patch, data: { ...meeting.data, ...patch.data } } },
+    }),
+  },
+  MEETING_BOT: {
+    idFromName: () => "1",
+    get: () => ({ start: async (_: Meeting, options: BotOptions) => { started = options; start() }, stop: async () => false }),
+  },
+} as unknown as Env
+
+const send = (more: BotRequest = {}) => sendBot(env, { meeting_url: "https://meet.google.com/abc-defg-hij", ...more })
+beforeEach(() => { start = () => { /* it starts */ } })
+
+test("a bot that didn't start is an error, not a meeting", async () => {
+  start = () => { meeting = { ...meeting, status: "failed", completion_reason: "join_failure", data: { reason: "the bot's container did not start: no such image" } } }
+  await expect(send()).rejects.toMatchObject({ status: 503, message: expect.stringContaining("no such image") })
+  start = () => { throw new Error("the object is gone") }
+  await expect(send()).rejects.toMatchObject({ status: 503, message: expect.stringContaining("the object is gone") })
+  expect(meeting.status).toBe("failed")
+})
+
+test("a bot somebody stopped while it was being sent is a stopped meeting", async () => {
+  start = () => { meeting = { ...meeting, status: "failed", completion_reason: "stopped" } }
+  await expect(send()).resolves.toMatchObject({ running: false, meeting: { status: "failed" } })
+})
+
+test("a notice comes before anything is kept, unless the request says otherwise", async () => {
+  await send({ chat_notice: "A bot is listening." })
+  expect(started).toMatchObject({ chatNotice: "A bot is listening.", chatNoticeFirst: true })
+  expect(meeting.data.chat_notice_first).toBe(true)
+  await send({ chat_notice: "A bot is listening.", chat_notice_first: false })
+  expect(started.chatNoticeFirst).toBe(false)
+  await send()
+  expect(started.chatNoticeFirst).toBe(false)
+  await expect(send({ chat_notice_first: true })).rejects.toMatchObject({ status: 422 })
+})

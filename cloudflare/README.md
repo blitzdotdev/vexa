@@ -47,7 +47,7 @@ The same addresses and answers as [Vexa's API](https://docs.vexa.ai/api/meetings
 | `GET /meetings`, `GET`, `DELETE /meetings/{id}` | meetings; delete what was said and recorded |
 | `GET /recordings`, `…/{id}`, `…/{id}/media/1/raw` | recordings, if `recording_enabled` |
 
-`POST /bots` takes `bot_name`, `passcode`, `language`, `allowed_languages`, `task`, `transcribe_enabled`, `recording_enabled`, `voice_agent_enabled`, `chat_notice`, `chat_stop_words` and `automatic_leave`. It refuses any other field with `422` rather than ignore it.
+`POST /bots` takes `bot_name`, `passcode`, `language`, `allowed_languages`, `task`, `transcribe_enabled`, `recording_enabled`, `voice_agent_enabled`, `chat_notice`, `chat_notice_first`, `chat_stop_words` and `automatic_leave`. It refuses any other field with `422` rather than ignore it.
 
 When a bot doesn't get in, `GET /meetings/{id}` says why, and `GET /meetings/{id}/join-screenshot` shows its screen.
 
@@ -68,7 +68,7 @@ In `wrangler.jsonc`, or in the Worker's settings:
 
 **Cost**, from Cloudflare's list prices: about $0.15 for an hour of meeting (`standard-3` with one of its two CPUs busy), plus $0.03 for each hour of sound sent to Whisper. The Workers Paid plan includes some of both.
 
-**Privacy.** The bot is in the meeting under the name you give it: tell people, or let it say so itself (`chat_notice`). Transcripts stay in your account until you delete them. Vexa's raw debugging copy of the sound is off.
+**Privacy.** The bot is in the meeting under the name you give it: tell people, or let it say so itself: with `chat_notice`, a text for the meeting's chat, nothing is transcribed or recorded before the notice is posted, and a bot that can't post it leaves (`"chat_notice_first": false`: it stays, as Vexa does by default). Agents see the meeting's link without its passcode. Transcripts stay in your account until you delete them. Vexa's raw debugging copy of the sound is off.
 
 ## How it works
 

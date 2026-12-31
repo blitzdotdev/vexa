@@ -3,6 +3,7 @@
  * can promise one bot per meeting.
  */
 import { DurableObject } from "cloudflare:workers"
+import { withoutPasscode } from "./meeting-url"
 import { isOver, type Env, type Meeting, type MeetingData, type MeetingPatch, type Platform } from "./types"
 
 type Row = Omit<Meeting, "data"> & { data: string }
@@ -47,20 +48,25 @@ export class Meetings extends DurableObject<Env> {
     return { created }
   }
 
-  /** Change a meeting. A meeting that is over stays over: only its data can still change. Null: no such meeting. */
+  /**
+   * Change a meeting. A meeting that is over stays over: only its data can still change; and one whose words were deleted
+   * takes nothing more from its bot. Null: no such meeting.
+   */
   update(id: number, patch: MeetingPatch): Meeting | null {
     const before = this.get(id)
     if (!before) return null
     const { data, ...fields } = patch
+    if (before.data.artifact_deletion && !data?.artifact_deletion) return before
     const after: Meeting = {
       ...before, ...(isOver(before.status) ? {} : fields), data: { ...before.data, ...data }, updated_at: now(),
     }
     if (after.status === "active") after.start_time ??= after.updated_at
     if (isOver(after.status)) after.end_time ??= after.updated_at
+    if (after.data.artifact_deletion) after.constructed_meeting_url = withoutPasscode(after.constructed_meeting_url)
     this.sql.exec(
-      `UPDATE meetings SET status = ?, bot_container_id = ?, start_time = ?, end_time = ?, completion_reason = ?,
+      `UPDATE meetings SET status = ?, constructed_meeting_url = ?, bot_container_id = ?, start_time = ?, end_time = ?, completion_reason = ?,
        failure_stage = ?, data = ?, updated_at = ? WHERE id = ?`,
-      after.status, after.bot_container_id, after.start_time, after.end_time, after.completion_reason,
+      after.status, after.constructed_meeting_url, after.bot_container_id, after.start_time, after.end_time, after.completion_reason,
       after.failure_stage, JSON.stringify(after.data), after.updated_at, id,
     )
     if (after.status !== before.status) this.tellStatus(after)

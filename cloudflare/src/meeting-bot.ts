@@ -6,7 +6,7 @@
  */
 import { DurableObject } from "cloudflare:workers"
 import { AgentLink, type SavedLink } from "./agent-link"
-import { isOver, type Act, type Env, type Meeting, type MeetingPatch, type Segment, type Status } from "./types"
+import { isOver, type Act, type Env, type Meeting, type MeetingPatch, type Recording, type Segment, type Status } from "./types"
 
 const CONTROL = "control.vexa.internal"
 const SHIM_PORT = 7070
@@ -41,6 +41,8 @@ export interface BotOptions {
   record: boolean
   voice: boolean
   chatNotice?: string
+  /** Nothing is kept before the notice is in the chat, and a bot that can't post it leaves. */
+  chatNoticeFirst: boolean
   chatStopWords?: string[]
   automaticLeave?: { waitingRoomTimeout?: number; noOneJoinedTimeout?: number; everyoneLeftTimeout?: number }
   maxActiveMs?: number
@@ -107,6 +109,7 @@ export class MeetingBot extends DurableObject<Env> {
     this.sql.exec(`CREATE TABLE IF NOT EXISTS segments (
       id TEXT PRIMARY KEY, seq INTEGER NOT NULL, speaker_key TEXT NOT NULL, start REAL NOT NULL,
       completed INTEGER NOT NULL, json TEXT NOT NULL)`)
+    this.sql.exec("CREATE TABLE IF NOT EXISTS chunks (seq INTEGER PRIMARY KEY, bytes INTEGER NOT NULL)")
     this.sql.exec("CREATE TABLE IF NOT EXISTS chat_sends (id TEXT PRIMARY KEY, status TEXT NOT NULL, reason TEXT, at INTEGER NOT NULL)")
     // The timeout is this instance's own: one that comes back to a running container has to set it again. After a deploy
     // the container's requests also go to this version from here on.
@@ -193,6 +196,7 @@ export class MeetingBot extends DurableObject<Env> {
       captureSignalEnabled: false,
       voiceAgentEnabled: o.voice,
       chatNotice: o.chatNotice,
+      chatNoticeFirst: o.chatNoticeFirst || undefined,
       chatStopWords: o.chatStopWords,
       // Teams and Zoom show the chat in a panel: a bot that can't open it leaves, rather than miss a stop word.
       chatReadFirst: o.chatStopWords && (meeting.platform === "teams" || meeting.platform === "zoom") ? true : undefined,
@@ -381,6 +385,7 @@ export class MeetingBot extends DurableObject<Env> {
 
   /** One entry of the bot's transcript stream. */
   async stream(message: StreamMessage): Promise<void> {
+    if (this.erased) return
     if (message.type === "transcription") await this.take(message.segments)
     else if (message.type === "transcript_retract") await this.retract(message.segment_ids)
     else if (message.type === "chat_send_result") {
@@ -458,11 +463,44 @@ export class MeetingBot extends DurableObject<Env> {
       .toArray().map((row) => ({ n: row.seq, segment: parse(row) }))
   }
 
-  /** Forget everything this object holds of the meeting. */
+  // ── the recording ──
+
+  /** One chunk is stored. False: the meeting was deleted meanwhile, so the chunk has to go again. */
+  async recorded(meetingId: number, chunk: { seq: number; bytes: number; format: string; final: boolean; parts?: number[]; gaps?: Recording["gaps"] }): Promise<boolean> {
+    if (this.erased) return false
+    // A chunk sent again takes the place of the first. The last one can be empty: it only says that this is all.
+    if (chunk.bytes > 0) this.sql.exec("INSERT OR REPLACE INTO chunks (seq, bytes) VALUES (?, ?)", chunk.seq, chunk.bytes)
+    const before = this.ctx.storage.kv.get<Recording>("recording")
+    const recording: Recording = {
+      format: chunk.format,
+      ...this.sql.exec<{ chunks: number; bytes: number }>("SELECT COUNT(*) AS chunks, COALESCE(SUM(bytes), 0) AS bytes FROM chunks").one(),
+      // Each upload tells all of them so far. A chunk sent again late knows of fewer.
+      parts: longer(before?.parts ?? [0], chunk.parts),
+      gaps: longer(before?.gaps ?? [], chunk.gaps),
+      complete: (before?.complete ?? false) || chunk.final,
+      created_at: before?.created_at ?? new Date().toISOString(),
+    }
+    this.ctx.storage.kv.put("recording", recording)
+    await this.meetings.update(meetingId, { data: { recording } })
+    return !this.erased
+  }
+
+  // ── deleting ──
+
+  /** From then on this object takes nothing more from the bot. */
+  get erased(): boolean {
+    return this.ctx.storage.kv.get<boolean>("erased") ?? false
+  }
+
+  /** Forget everything this object holds of the meeting, for good. */
   async erase(): Promise<void> {
-    await this.closeLink()
+    this.ctx.storage.kv.put("erased", true)
     this.sql.exec("DELETE FROM segments")
     this.sql.exec("DELETE FROM chat_sends")
+    this.sql.exec("DELETE FROM chunks")
+    this.ctx.storage.kv.delete("recording")
+    if (this.ctx.container?.running) await this.ctx.container.destroy()
+    await this.closeLink()
   }
 
   // ── the agent link ──
@@ -519,6 +557,8 @@ export class MeetingBot extends DurableObject<Env> {
     this.ctx.storage.kv.delete("link")
   }
 }
+
+const longer = <T>(known: T[], told: T[] | undefined): T[] => told && told.length >= known.length ? told : known
 
 const parse = (row: { json: string }): Segment => JSON.parse(row.json) as Segment
 

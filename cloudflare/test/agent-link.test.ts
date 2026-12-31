@@ -6,12 +6,13 @@ const said: { at: number; text: string; by?: string; once: string }[] = []
 /** What the relay does with a message: takes it, or throws. */
 let relay: (m: { text: string; once: string }) => void
 
+let briefing: string
 let onHeard: (n: number) => void
 let onSessionChanged: (change: { priorSessionId: string; sessionId: string; tokensRemapped: Map<string, string> }) => void
 
 vi.mock("@agent-socket/sdk", () => ({
-  connect: async (options: { onHeard: typeof onHeard; onSessionChanged: typeof onSessionChanged }) => ({
-    ...(void ({ onHeard, onSessionChanged } = options), {}),
+  connect: async (options: { agentsMd: string; onHeard: typeof onHeard; onSessionChanged: typeof onSessionChanged }) => ({
+    ...(void ({ agentsMd: briefing, onHeard, onSessionChanged } = options), {}),
     sessionId: "s", resumeSecret: "r",
     mintAgentToken: async () => ({ url: "https://relay/v1/t/x/agents.md" }),
     say: async (text: string, o: { by?: string; once: string }) => {
@@ -27,7 +28,7 @@ beforeEach(() => { vi.useFakeTimers(); said.length = 0; relay = () => { /* takes
 afterEach(() => { vi.useRealTimers() })
 
 let saved: SavedLink | undefined
-const open = (from?: SavedLink) => AgentLink.open({ relay: "https://relay", meeting: { data: { bot_name: "Notes" } } as Meeting, saved: from, save: (link) => { saved = structuredClone(link) }, bot: {} as never })
+const open = (from?: SavedLink) => AgentLink.open({ relay: "https://relay", meeting: { constructed_meeting_url: "https://zoom.us/j/81234567890?pwd=s3cret", data: { bot_name: "Notes" } } as Meeting, saved: from, save: (link) => { saved = structuredClone(link) }, bot: {} as never })
 const by = (speaker: string): Segment => ({ speaker }) as Segment
 const refusal = (code?: string) => Object.assign(new Error("say failed"), { code })
 
@@ -98,6 +99,14 @@ test("a relay that lost the session holds nothing: the agents hear the new one",
   await vi.advanceTimersByTimeAsync(10_000)
   expect(said.at(-1)!.text).toContain("old 249")
   expect(saved).toMatchObject({ url: "https://relay/v1/t/y/agents.md", held: [{ n: 201 }] })
+  // Who asks for the link now gets the one that works.
+  expect(link.url).toBe("https://relay/v1/t/y/agents.md")
+})
+
+test("the relay and the agents don't get the meeting's passcode", async () => {
+  await open()
+  expect(briefing).toContain("https://zoom.us/j/81234567890.")
+  expect(briefing).not.toContain("s3cret")
 })
 
 test("a closed link is not kept again by what the relay still says", async () => {
