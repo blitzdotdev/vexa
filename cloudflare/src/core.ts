@@ -16,6 +16,8 @@ export interface BotRequest {
   task?: string | null
   recording_enabled?: boolean | null
   transcribe_enabled?: boolean | null
+  /** Ours, not Vexa's: lines come some seconds sooner, with a few more mistakes. */
+  fast_transcription?: boolean | null
   voice_agent_enabled?: boolean | null
   chat_notice?: string | null
   chat_notice_first?: boolean | null
@@ -24,7 +26,7 @@ export interface BotRequest {
 }
 
 const FIELDS = new Set(["platform", "native_meeting_id", "meeting_url", "passcode", "bot_name", "language",
-  "allowed_languages", "task", "recording_enabled", "transcribe_enabled", "voice_agent_enabled", "chat_notice", "chat_notice_first",
+  "allowed_languages", "task", "recording_enabled", "transcribe_enabled", "fast_transcription", "voice_agent_enabled", "chat_notice", "chat_notice_first",
   "chat_stop_words", "automatic_leave"])
 
 export const meetings = (env: Env) => env.MEETINGS.get(env.MEETINGS.idFromName("all"))
@@ -42,7 +44,7 @@ export async function sendBot(env: Env, ask: BotRequest): Promise<{ meeting: Mee
     platform: target.platform, nativeId: target.nativeId, url: target.url,
     data: {
       bot_name: options.botName, transcribe_enabled: options.transcribe, recording_enabled: options.record,
-      voice_agent_enabled: options.voice, ...(options.chatNoticeFirst ? { chat_notice_first: true } : {}),
+      voice_agent_enabled: options.voice, ...(options.fast ? { fast_transcription: true } : {}), ...(options.chatNoticeFirst ? { chat_notice_first: true } : {}),
     },
   }, limit)
   if (running) return { meeting: running, running: true }
@@ -85,7 +87,7 @@ function botOptions(env: Env, ask: BotRequest, passcode?: string): BotOptions {
     if (typeof value !== "string" || value.length > most) throw new HttpError(422, `${name} is a text of at most ${most} characters`)
     return value
   }
-  const flag = (name: "transcribe_enabled" | "recording_enabled" | "voice_agent_enabled" | "chat_notice_first", fallback: boolean): boolean => {
+  const flag = (name: "transcribe_enabled" | "recording_enabled" | "voice_agent_enabled" | "chat_notice_first" | "fast_transcription", fallback: boolean): boolean => {
     const value = ask[name] ?? fallback
     if (typeof value !== "boolean") throw new HttpError(422, `${name} is true or false`)
     return value
@@ -102,6 +104,7 @@ function botOptions(env: Env, ask: BotRequest, passcode?: string): BotOptions {
     allowedLanguages: words("allowed_languages", 20),
     task,
     transcribe: flag("transcribe_enabled", true),
+    fast: flag("fast_transcription", false),
     record: flag("recording_enabled", env.RECORDING_ENABLED === "true"),
     voice: flag("voice_agent_enabled", false),
     chatNotice,

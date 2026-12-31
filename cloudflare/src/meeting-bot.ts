@@ -43,6 +43,8 @@ export interface BotOptions {
   allowedLanguages?: string[]
   task?: string
   transcribe: boolean
+  /** Take the first transcription of each stretch of speech, without the second one that corrects it in its context. */
+  fast: boolean
   record: boolean
   voice: boolean
   chatNotice?: string
@@ -212,6 +214,7 @@ export class MeetingBot extends DurableObject<Env> {
       CONTROL_URL: door,
       SHIM_PORT: String(SHIM_PORT),
       TTS_SERVICE_URL: door,
+      ...(o.fast ? { BOT_TRANSCRIPTION_LATENCY: "low", BOT_TRANSCRIPT_RECONFIRM_SEC: "0" } : {}),
       ...(o.maxActiveMs ? { BOT_MAX_ACTIVE_MS: String(o.maxActiveMs) } : {}),
       ...(this.env.BOT_HIDE_AUTOMATION ? { BOT_HIDE_AUTOMATION: this.env.BOT_HIDE_AUTOMATION } : {}),
     }

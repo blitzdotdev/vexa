@@ -29,7 +29,7 @@ export interface LinkedBot {
 const MAX_WAITING = 1000
 const MAX_MESSAGE_CHARS = 16_000
 /** What is said within this time goes out as one message. */
-const GATHER_MS = 1000
+const GATHER_MS = 300
 /**
  * The relay holds 500 messages, each for an hour after it was read. So while it holds this many of ours we gather for
  * longer: that adds 180 an hour, 430 in all, and leaves room for what the agents say.

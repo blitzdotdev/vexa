@@ -139,7 +139,7 @@ test("a meeting from start to end", async () => {
 test("commands reach the bot, and stop ends it", async () => {
   // Every option at once: the bot refuses a configuration that breaks its contract, so being in the meeting is the proof.
   const { id, at } = await send("immediate-stop", {
-    voice_agent_enabled: true, language: "en", task: "transcribe", allowed_languages: ["en", "de"], chat_notice: "A bot is listening.", chat_notice_first: true,
+    voice_agent_enabled: true, fast_transcription: true, language: "en", task: "transcribe", allowed_languages: ["en", "de"], chat_notice: "A bot is listening.", chat_notice_first: true,
     chat_stop_words: ["stop bot"], automatic_leave: { max_wait_for_admission: 60000, max_time_left_alone: 60000, no_one_joined_timeout: 60000, max_bot_time: 600000 },
   })
   expect((await call("POST", `/bots/${at}/chat`, { text: "too early" })).status).toBe(409)
@@ -147,6 +147,7 @@ test("commands reach the bot, and stop ends it", async () => {
   const { body: { running_bots } } = await call("GET", "/bots/status")
   api("BotStatusResponse", { running_bots })
   expect(running_bots).toHaveLength(1)
+  expect(await beside('console.log(process.env.BOT_TRANSCRIPTION_LATENCY, process.env.BOT_TRANSCRIPT_RECONFIRM_SEC)')).toBe("low 0")
 
   expect(await call("POST", `/bots/${at}/speak`, { text: "hello there" })).toMatchObject({ status: 200, body: { status: "queued" } })
   await expect.poll(async () => (await call("GET", `/transcripts/${at}`)).body.segments.map((s: any) => s.text)).toEqual(["[mock spoke: hello there]"])

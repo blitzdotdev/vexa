@@ -43,6 +43,7 @@ export interface MeetingData {
   recording_enabled?: boolean
   voice_agent_enabled?: boolean
   chat_notice_first?: boolean
+  fast_transcription?: boolean
   /** Why it ended, in words, and how the bot's process ended. */
   reason?: string
   exit_code?: number

@@ -6,7 +6,7 @@ Send a bot to a Google Meet, Teams, Zoom or Jitsi meeting, read what is said whi
 
 This is a folder in a fork of [Vexa](https://github.com/Vexa-ai/vexa) (Apache-2.0). The bot is Vexa's published image: the same files, in smaller layers that Cloudflare's registry takes in time, and without the browsers it doesn't use. The services around it are replaced by one small Worker.
 
-> **Not tried in a live meeting yet.** The tests run whole meetings locally with Vexa's own stand-in for the browser. Still open until the first real deploy: whether a Cloudflare container lets a meeting's sound through (WebRTC over UDP), whether Meet lets a guest in from Cloudflare's addresses, and how much CPU an hour takes.
+> **New.** First live meeting on 2026-12-31: a Google Meet with one person. The bot was let in as a guest, heard and named the speaker, and wrote in the chat. Not tried live yet: several people at once, a full hour, speaking, Teams, Zoom and Jitsi.
 
 ## Deploy
 
@@ -28,7 +28,7 @@ npm install && npx wrangler secret put API_KEY && npm run deploy
 curl -X POST "$VEXA/v1/meet" -H "X-API-Key: $API_KEY" -d '{"url": "https://meet.google.com/abc-defg-hij", "name": "Notes"}'
 ```
 
-The answer has a `link` ([Agent Socket](https://agentsocket.dev)) and a `paste`, a line to give to any agent. On that link the agent hears the meeting (`/read?wait=true`, with who said it), catches up (`/transcript`), writes in the chat (`/chat`), speaks (`/speak`, if you sent `"voice_agent_enabled": true`) and leaves (`/leave`). Several agents can share it. It stops working an hour after the meeting. Asking again for the same meeting gives the same link.
+The answer has a `link` ([Agent Socket](https://agentsocket.dev)) and a `paste`, a line to give to any agent. On that link the agent hears the meeting (`/read?wait=true`, with who said it), catches up (`/transcript`), writes in the chat (`/chat`), speaks (`/speak`, if you sent `"voice_agent_enabled": true`) and leaves (`/leave`). For an agent that talks with the meeting, send `"fast_transcription": true`: each line is transcribed once instead of twice and comes some seconds sooner, with a few more mistakes. Several agents can share the link. It stops working an hour after the meeting. Asking again for the same meeting gives the same link.
 
 The transcript passes through the relay in `AGENT_SOCKET_URL` only if you ask for a link. [You can run your own](https://github.com/blitzdotdev/agent-socket/blob/master/docs/self-hosting.md).
 
@@ -47,7 +47,7 @@ The same addresses and answers as [Vexa's API](https://docs.vexa.ai/api/meetings
 | `GET /meetings`, `GET`, `DELETE /meetings/{id}` | meetings; delete what was said and recorded |
 | `GET /recordings`, `…/{id}`, `…/{id}/media/1/raw` | recordings, if `recording_enabled` |
 
-`POST /bots` takes `bot_name`, `passcode`, `language`, `allowed_languages`, `task`, `transcribe_enabled`, `recording_enabled`, `voice_agent_enabled`, `chat_notice`, `chat_notice_first`, `chat_stop_words` and `automatic_leave`. It refuses any other field with `422` rather than ignore it.
+`POST /bots` takes `bot_name`, `passcode`, `language`, `allowed_languages`, `task`, `transcribe_enabled`, `fast_transcription`, `recording_enabled`, `voice_agent_enabled`, `chat_notice`, `chat_notice_first`, `chat_stop_words` and `automatic_leave`. It refuses any other field with `422` rather than ignore it.
 
 When a bot doesn't get in, `GET /meetings/{id}` says why, and `GET /meetings/{id}/join-screenshot` shows its screen.
 

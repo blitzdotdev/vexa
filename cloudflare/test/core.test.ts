@@ -41,6 +41,15 @@ test("a bot somebody stopped while it was being sent is a stopped meeting", asyn
   await expect(send()).resolves.toMatchObject({ running: false, meeting: { status: "failed" } })
 })
 
+test("fast transcription is a choice for each bot", async () => {
+  await send()
+  expect(started.fast).toBe(false)
+  await send({ fast_transcription: true })
+  expect(started.fast).toBe(true)
+  expect(meeting.data.fast_transcription).toBe(true)
+  await expect(send({ fast_transcription: "yes" as never })).rejects.toMatchObject({ status: 422 })
+})
+
 test("a notice that can't be posted costs no transcript, unless the request says so", async () => {
   await send({ chat_notice: "A bot is listening." })
   expect(started).toMatchObject({ chatNotice: "A bot is listening.", chatNoticeFirst: false })
