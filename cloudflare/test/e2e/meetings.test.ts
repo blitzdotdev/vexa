@@ -385,6 +385,8 @@ test.skipIf(!relay)("an agent in the meeting through its link", async () => {
   for (const heard of listening) expect(await heard).toEqual({ status: 200, body: "last=5\nBen (chat): Quick question.\n" })
   expect(Date.now() - at).toBeLessThan(1500)
   expect(await tool("/listen", { after: 5 })).toEqual({ status: 200, body: "last=5\n" })
+  expect((await tool("/listen", { after: "4" })).body).toBe("last=5\nBen (chat): Quick question.\n")
+  expect((await tool("/listen", { after: "last=4" })).status).toBe(400)
   // A line taken back leaves its number behind: an agent that read up to 6 still gets the next one.
   await stream(say("5", "Anna", "Never mind."), { type: "transcript_retract", meeting_id: 1, segment_ids: ["5"] }, say("6", "Anna", "Next topic."))
   expect((await tool("/transcript", { after: 6 })).body).toMatchObject({ last: 7, lines: [{ n: 7, text: "Next topic." }] })
