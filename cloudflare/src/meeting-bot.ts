@@ -41,7 +41,7 @@ export interface BotOptions {
   record: boolean
   voice: boolean
   chatNotice?: string
-  /** Nothing is kept before the notice is in the chat, and a bot that can't post it leaves. */
+  /** Nothing is kept before the notice is in the chat, and a bot that can't post it leaves. Else it starts at once, and stays. */
   chatNoticeFirst: boolean
   chatStopWords?: string[]
   automaticLeave?: { waitingRoomTimeout?: number; noOneJoinedTimeout?: number; everyoneLeftTimeout?: number }

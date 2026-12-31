@@ -104,8 +104,8 @@ function botOptions(env: Env, ask: BotRequest, passcode?: string): BotOptions {
     record: flag("recording_enabled", env.RECORDING_ENABLED === "true"),
     voice: flag("voice_agent_enabled", false),
     chatNotice,
-    // Vexa's own default is false: the bot starts at once and stays when it can't post. Who asks for a notice means it.
-    chatNoticeFirst: flag("chat_notice_first", chatNotice !== undefined),
+    // As in Vexa: without it a notice that can't be posted doesn't cost the transcript.
+    chatNoticeFirst: flag("chat_notice_first", false),
     chatStopWords: words("chat_stop_words", 20),
     automaticLeave: {
       waitingRoomTimeout: ms("max_wait_for_admission", "waiting_room_timeout") ?? 300_000,

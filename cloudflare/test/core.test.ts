@@ -41,13 +41,11 @@ test("a bot somebody stopped while it was being sent is a stopped meeting", asyn
   await expect(send()).resolves.toMatchObject({ running: false, meeting: { status: "failed" } })
 })
 
-test("a notice comes before anything is kept, unless the request says otherwise", async () => {
+test("a notice that can't be posted costs no transcript, unless the request says so", async () => {
   await send({ chat_notice: "A bot is listening." })
-  expect(started).toMatchObject({ chatNotice: "A bot is listening.", chatNoticeFirst: true })
+  expect(started).toMatchObject({ chatNotice: "A bot is listening.", chatNoticeFirst: false })
+  await send({ chat_notice: "A bot is listening.", chat_notice_first: true })
+  expect(started.chatNoticeFirst).toBe(true)
   expect(meeting.data.chat_notice_first).toBe(true)
-  await send({ chat_notice: "A bot is listening.", chat_notice_first: false })
-  expect(started.chatNoticeFirst).toBe(false)
-  await send()
-  expect(started.chatNoticeFirst).toBe(false)
   await expect(send({ chat_notice_first: true })).rejects.toMatchObject({ status: 422 })
 })
