@@ -232,6 +232,22 @@ test("a bot stopped before it is in the meeting", async () => {
   await until(next.body.id, "completed")
 })
 
+test("a bot stopped while it is being sent doesn't go", async () => {
+  const native = code()
+  const sending = call("POST", "/bots", { platform: "google_meet", native_meeting_id: native, bot_name: "mock:immediate-stop" })
+  let stopped: Answer
+  do stopped = await call("DELETE", `/bots/google_meet/${native}`)
+  while (stopped.status === 404)
+  const { body } = await sending
+  const over = await until(body.id, "failed", "completed")
+  expect(over.completion_reason).toBe("stopped")
+  // No container of ours starts after it.
+  for (let i = 0; i < 10; i++) {
+    expect((await docker("ps", "--format", "{{.Names}}")).split("\n").filter((n) => n.includes("vexa-e2e-MeetingBot") && !n.endsWith("-proxy"))).toEqual([])
+    await new Promise((r) => setTimeout(r, 300))
+  }
+})
+
 test("a bot that isn't let in, one that crashes, and one whose container dies", async () => {
   const rejected = await send("reject")
   const crashed = await send("crash")

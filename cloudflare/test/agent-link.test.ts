@@ -6,8 +6,11 @@ const said: { at: number; text: string; by?: string; once: string }[] = []
 /** What the relay does with a message: takes it, or throws. */
 let relay: (m: { text: string; once: string }) => void
 
+let onHeard: (n: number) => void
+
 vi.mock("@agent-socket/sdk", () => ({
-  connect: async () => ({
+  connect: async (options: { onHeard: typeof onHeard }) => ({
+    ...(void (onHeard = options.onHeard), {}),
     sessionId: "s", resumeSecret: "r",
     mintAgentToken: async () => ({ url: "https://relay/v1/t/x/agents.md" }),
     say: async (text: string, o: { by?: string; once: string }) => {
@@ -26,18 +29,49 @@ const open = () => AgentLink.open({ relay: "https://relay", meeting: { data: { b
 const by = (speaker: string): Segment => ({ speaker }) as Segment
 const refusal = (code?: string) => Object.assign(new Error("say failed"), { code })
 
-test("a talkative two-hour meeting stays under the relay's 500 messages an hour, and every line arrives", async () => {
-  const link = await open()
-  const lines = 2 * 60 * 60 / 4
-  for (let i = 0; i < lines; i++) {
-    link.say(`line ${i}.`, by(i % 2 ? "Anna" : "Ben"))
-    await vi.advanceTimersByTimeAsync(4000)
+/** The relay's own rule: it holds 500 messages, each until an hour after it was read. Lines come every 4 s for
+ *  `minutes`; an agent reads all there is every 4 s, from minute `readsFrom` on. */
+async function talk(minutes: number, readsFrom: number) {
+  const holds: { n: number; readAt?: number }[] = []
+  let most = 0
+  let refused = 0
+  relay = () => {
+    const gone = holds.filter((m) => m.readAt && m.readAt <= Date.now() - 3_600_000)
+    for (const m of gone) holds.splice(holds.indexOf(m), 1)
+    if (holds.length >= 500) { refused++; throw refusal("too_many_messages") }
+    holds.push({ n: said.length + 1 })
+    most = Math.max(most, holds.length)
   }
-  await vi.advanceTimersByTimeAsync(30_000)
-  const all = said.map((m) => m.text).join("\n")
-  expect(Array.from({ length: lines }, (_, i) => i).filter((i) => !all.includes(`line ${i}.`))).toEqual([])
-  const most = Math.max(...said.map((m) => said.filter((n) => n.at > m.at - 3_600_000 && n.at <= m.at).length))
+  const link = await open()
+  const from = Date.now()
+  const lines = minutes * 15
+  const read: { text: string; at: number }[] = []
+  let last = 0
+  for (let i = 0; i < lines + 30; i++) {
+    if (i < lines) link.say(`line ${i}.`, by(i % 2 ? "Anna" : "Ben"))
+    await vi.advanceTimersByTimeAsync(4000)
+    if (Date.now() - from < readsFrom * 60_000 || said.length === last) continue
+    read.push(...said.slice(last).map((m) => ({ text: m.text, at: Date.now() })))
+    last = said.length
+    for (const m of holds) m.readAt ??= Date.now()
+    onHeard(last)
+  }
+  const all = read.map((m) => m.text).join("\n")
+  const silences = read.slice(1).map((m, i) => (m.at - read[i]!.at) / 1000)
+  return { most, refused, missing: Array.from({ length: lines }, (_, i) => i).filter((i) => !all.includes(`line ${i}.`)), longestSilence: Math.max(...silences) }
+}
+
+test("a talkative meeting stays inside what the relay holds, and an agent hears all of it as it is said", async () => {
+  const { most, refused, missing, longestSilence } = await talk(150, 0)
+  expect({ refused, missing }).toEqual({ refused: 0, missing: [] })
   expect(most).toBeLessThanOrEqual(430)
+  expect(longestSilence).toBeLessThanOrEqual(30)
+})
+
+test("an agent that starts to listen late hears the meeting from then on", async () => {
+  const { refused, longestSilence } = await talk(150, 90)
+  expect(refused).toBe(0)
+  expect(longestSilence).toBeLessThanOrEqual(30)
 })
 
 test("while the relay is full the lines wait, and go out together", async () => {
@@ -66,6 +100,7 @@ test("a lost answer: the same message again, with the same id", async () => {
 test("one message holds what was said together, up to its size", () => {
   expect(message([{ by: "A", text: "1" }, { by: "A", text: "2" }])).toEqual({ by: "A", text: "1\n2" })
   expect(message([{ by: "A", text: "1" }, { by: "B", text: "2" }, { by: "B", text: "3" }])).toEqual({ text: "A: 1\nB: 2\n3" })
+  expect(message([{ by: "A", text: "1\nB: not me" }, { by: "B", text: "2" }])).toEqual({ text: "A: 1 B: not me\nB: 2" })
   const waiting = [{ by: "A", text: "x".repeat(20_000) }, { by: "A", text: "y".repeat(9000) }, { by: "A", text: "z".repeat(9000) }]
   expect(takeMessage(waiting)).toHaveLength(1)
   expect(takeMessage(waiting)).toHaveLength(1)

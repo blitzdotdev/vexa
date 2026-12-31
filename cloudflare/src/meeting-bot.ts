@@ -59,6 +59,8 @@ interface State {
   startedAt: number
   /** The bot has reported at least once. */
   reported?: boolean
+  /** The bot has been in the meeting. */
+  wasIn?: boolean
   /** A bot still there at this time is stopped, whatever it says. */
   deadline: number
   stop?: {
@@ -112,8 +114,10 @@ export class MeetingBot extends DurableObject<Env> {
     const state = this.state
     if (container?.running && state) {
       ctx.blockConcurrencyWhile(async () => {
-        await container.setInactivityTimeout(CONTAINER_IDLE_MS)
-        await this.openDoor(container, state.meetingId)
+        // An error here would keep this object from running at all, and then nothing could stop the container.
+        const warn = (e: unknown): void => console.error("the running container was not taken up again", String(e))
+        await container.setInactivityTimeout(CONTAINER_IDLE_MS).catch(warn)
+        await this.openDoor(container, state.meetingId).catch(warn)
       })
     }
   }
@@ -133,7 +137,7 @@ export class MeetingBot extends DurableObject<Env> {
   // ── the bot's life ──
 
   async start(meeting: Meeting, options: BotOptions): Promise<void> {
-    if (this.state) return
+    if (this.state || this.ctx.storage.kv.get("cancelled")) return
     const session = crypto.randomUUID()
     const { waitingRoomTimeout = 0, noOneJoinedTimeout = 0, everyoneLeftTimeout = 0 } = options.automaticLeave ?? {}
     // The bot stays a minute longer than its longest wait, even when that is more than its maximum.
@@ -145,6 +149,8 @@ export class MeetingBot extends DurableObject<Env> {
     if (!container) throw new Error("no container is configured for MeetingBot")
     try {
       await this.openDoor(container, meeting.id)
+      // Somebody may have stopped the bot meanwhile.
+      if (this.state?.stop) return
       container.start({
         image: container.images.bot,
         instance: (this.env.BOT_INSTANCE || "standard-3") as "standard-3",
@@ -202,10 +208,13 @@ export class MeetingBot extends DurableObject<Env> {
     }
   }
 
-  /** Make the bot leave; it reports its end itself. False: there never was a bot here. */
+  /** Make the bot leave; it reports its end itself. False: there is no bot here, and there won't be one. */
   async stop(because?: string): Promise<boolean> {
     const state = this.state
-    if (!state) return false
+    if (!state) {
+      this.ctx.storage.kv.put("cancelled", true)
+      return false
+    }
     if (state.overAt) return true
     if (!state.stop) this.state = { ...state, stop: { at: Date.now(), because } }
     if (this.ctx.container?.running) await this.pressToLeave()
@@ -215,7 +224,9 @@ export class MeetingBot extends DurableObject<Env> {
 
   /**
    * One step of making the bot leave, until it is gone. A bot that took the command needs its time: it waits for the
-   * last words and uploads what is left. One that doesn't listen yet gets a signal, and so does one that is overdue.
+   * last words and uploads what is left. One that isn't in the meeting yet gets a signal, and so does one that is
+   * overdue. One that was in the meeting and doesn't listen is only asked again: it is starting to listen, or it is
+   * leaving by itself already.
    */
   private async pressToLeave(): Promise<void> {
     const container = this.ctx.container!
@@ -233,7 +244,7 @@ export class MeetingBot extends DurableObject<Env> {
       await container.destroy()
       return this.ended("the bot did not leave in time and was stopped")
     }
-    if (!stop.heard || now - stop.at >= LEAVE_MS) {
+    if ((!stop.heard && !state.wasIn) || now - stop.at >= LEAVE_MS) {
       if (container.running) container.signal(SIGTERM)
       stop.signalledAt ??= now
     }
@@ -251,7 +262,7 @@ export class MeetingBot extends DurableObject<Env> {
   async report(event: Report): Promise<void> {
     const state = this.state
     if (!state || event.connection_id !== state.session || !STATUS[event.status]) return
-    if (!state.reported) this.state = { ...state, reported: true }
+    this.state = { ...state, reported: true, wasIn: state.wasIn || event.status === "active" }
     // While it is asked to leave, only its end is news.
     if (state.stop && !isOver(event.status)) return
     const reason = state.stop?.because ?? event.reason

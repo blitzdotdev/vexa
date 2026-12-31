@@ -28,11 +28,13 @@ const MAX_MESSAGE_CHARS = 16_000
 /** What is said within this time goes out as one message. */
 const GATHER_MS = 1000
 /**
- * The relay holds 500 messages, each for an hour after it was read. So after this many in an hour we gather for longer:
- * a talkative meeting then comes to 430 an hour at most, and leaves room for what the agents say.
+ * The relay holds 500 messages, each for an hour after it was read. So while it holds this many of ours we gather for
+ * longer: that adds 180 an hour, 430 in all, and leaves room for what the agents say.
  */
-const QUICK_PER_HOUR = 250
+const QUICK_HELD = 250
 const GATHER_LONG_MS = 20_000
+/** While this many are unread, nobody is listening: what is said waits here, and goes out together when somebody is. */
+const MAX_UNREAD = 200
 const RETRY_MS = 5000
 const HOUR_MS = 60 * 60_000
 /** The relay's answers that sending again doesn't change. */
@@ -45,8 +47,8 @@ interface Line {
 
 export class AgentLink {
   private readonly waiting: Line[] = []
-  /** When each message of the last hour was said. */
-  private said: number[] = []
+  /** Our messages that the relay still holds: their numbers, and when an agent read them. */
+  private held: { n: number; readAt?: number }[] = []
   private saying = false
   private closed = false
 
@@ -60,6 +62,7 @@ export class AgentLink {
     bot: LinkedBot
   }): Promise<AgentLink> {
     let url = o.saved?.url
+    let link: AgentLink | undefined
     const keep = (session: Session): void => {
       if (url && session.resumeSecret) o.save({ sessionId: session.sessionId, secret: session.resumeSecret, url })
     }
@@ -74,6 +77,7 @@ export class AgentLink {
       onMessage: (m) => {
         if (m.ask) session.completeTask(m.ask.id, { body: { answer: null, skipped: true } })
       },
+      onHeard: (n) => link?.heard(n),
       onSessionChanged: ({ tokensRemapped }) => {
         url = (url && tokensRemapped.get(url)) ?? url
         keep(session)
@@ -81,7 +85,8 @@ export class AgentLink {
     })
     if (!url || session.sessionId !== o.saved?.sessionId) url = (await session.mintAgentToken({ label: "meeting" })).url
     keep(session)
-    return new AgentLink(session, url, o.meeting.data.bot_name ?? "Vexa")
+    link = new AgentLink(session, url, o.meeting.data.bot_name ?? "Vexa")
+    return link
   }
 
   /** Say a line to the agents, as the person who said it in the meeting; without one, as the bot. */
@@ -95,11 +100,15 @@ export class AgentLink {
   private async sayAll(): Promise<void> {
     this.saying = true
     while (this.waiting.length && !this.closed) {
-      this.said = this.said.filter((at) => at > Date.now() - HOUR_MS)
-      await pause(this.said.length < QUICK_PER_HOUR ? GATHER_MS : GATHER_LONG_MS)
+      this.held = this.held.filter((m) => !m.readAt || m.readAt > Date.now() - HOUR_MS)
+      if (this.held.filter((m) => !m.readAt).length >= MAX_UNREAD) {
+        await pause(RETRY_MS)
+        continue
+      }
+      await pause(this.held.length < QUICK_HELD ? GATHER_MS : GATHER_LONG_MS)
       const lines = takeMessage(this.waiting)
       const outcome = await this.sayOnce(message(lines))
-      if (outcome === "said") this.said.push(Date.now())
+      if (typeof outcome === "number") this.held.push({ n: outcome })
       else if (outcome === "full") {
         // Later there is more to say, and it goes out together.
         this.waiting.unshift(...lines)
@@ -109,13 +118,17 @@ export class AgentLink {
     this.saying = false
   }
 
-  /** `full`: the relay takes no more for now. A lost answer is asked for again: `once` keeps it from being said twice. */
-  private async sayOnce({ text, by }: { text: string; by?: string }): Promise<"said" | "full" | "refused"> {
+  /** An agent has read our message `n`, and with it those before. */
+  private heard(n: number): void {
+    for (const m of this.held) if (m.n <= n) m.readAt ??= Date.now()
+  }
+
+  /** The message's number, or `full`: the relay takes no more for now. A lost answer is asked for again: `once` keeps it from being said twice. */
+  private async sayOnce({ text, by }: { text: string; by?: string }): Promise<number | "full" | "refused"> {
     const once = crypto.randomUUID()
     while (!this.closed) {
       try {
-        await this.session.say(text, { from: "app", by, once })
-        return "said"
+        return (await this.session.say(text, { from: "app", by, once })).n
       } catch (e) {
         const code = (e as { code?: string }).code
         if (code === "too_many_messages" || code === "rate_limited") return "full"
@@ -146,7 +159,9 @@ export function takeMessage(waiting: Line[]): Line[] {
 export function message(lines: Line[]): { text: string; by?: string } {
   const by = lines[0]?.by
   if (lines.every((line) => line.by === by)) return { text: lines.map((line) => line.text).join("\n"), by }
-  return { text: lines.map((line, i) => line.by === lines[i - 1]?.by ? line.text : `${line.by}: ${line.text}`).join("\n") }
+  // A line break inside a line could make its end look like somebody else's.
+  const flat = (text: string): string => text.replace(/\s*[\r\n\u2028\u2029]+\s*/g, " ")
+  return { text: lines.map((line, i) => flat(line.by === lines[i - 1]?.by ? line.text : `${line.by}: ${line.text}`)).join("\n") }
 }
 
 function tools(bot: LinkedBot): Tool[] {
