@@ -14,3 +14,12 @@ export async function* keys(env: Env, prefix: string): AsyncGenerator<string> {
     cursor = page.cursor
   }
 }
+
+/** Delete every file under `prefix`. */
+export async function clear(env: Env, prefix: string): Promise<void> {
+  for (;;) {
+    const { objects } = await env.RECORDINGS.list({ prefix })
+    if (!objects.length) return
+    await env.RECORDINGS.delete(objects.map((o) => o.key))
+  }
+}

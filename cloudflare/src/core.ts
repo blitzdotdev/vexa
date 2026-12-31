@@ -239,10 +239,6 @@ export async function joinScreenshot(env: Env, meeting: Meeting): Promise<R2Obje
  */
 export async function eraseMeeting(env: Env, meeting: Meeting): Promise<Meeting> {
   if (!isOver(meeting.status)) throw new HttpError(409, "the bot is still in the meeting: stop it first")
-  // The bot can still be sending its last words. First nothing more is taken, then what is there goes.
-  if (!meeting.data.artifact_deletion) {
-    await meetings(env).update(meeting.id, { data: { recording: null, join_screenshot: null, artifact_deletion: { state: "pending" } } })
-  }
   await bot(env, meeting.id).erase(meeting.id)
   return meetingById(env, meeting.id)
 }

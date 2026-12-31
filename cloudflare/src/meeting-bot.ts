@@ -6,7 +6,7 @@
  */
 import { DurableObject } from "cloudflare:workers"
 import { AgentLink, endLink, type SavedLink } from "./agent-link"
-import { keys, meetingPrefix } from "./recordings"
+import { clear, meetingPrefix } from "./recordings"
 import { isOver, type Act, type Env, type Meeting, type MeetingPatch, type Recording, type Segment, type Status } from "./types"
 
 const CONTROL = "control.vexa.internal"
@@ -315,12 +315,20 @@ export class MeetingBot extends DurableObject<Env> {
     await this.ctx.storage.setAlarm(Date.now() + SIGNAL_GRACE_MS)
   }
 
+  /** Cloudflare gives up an alarm that keeps failing, and then nothing would stop a bot or end a deletion: so it never fails. */
   override async alarm(): Promise<void> {
     const erased = this.ctx.storage.kv.get<number>("erased")
-    if (erased !== undefined) {
-      if (!await this.eraseOutside(erased)) await this.ctx.storage.setAlarm(Date.now() + ERASE_AGAIN_MS)
-      return
+    try {
+      if (erased === undefined) await this.lookAfter()
+      else if (!await this.eraseOutside(erased)) await this.ctx.storage.setAlarm(Date.now() + ERASE_AGAIN_MS)
+    } catch (e) {
+      console.error("the meeting's alarm failed and comes again", String(e))
+      await this.ctx.storage.setAlarm(Date.now() + (erased === undefined ? CHECK_EVERY_MS : ERASE_AGAIN_MS))
     }
+  }
+
+  /** See to it that the bot ends, then its container, then the link. */
+  private async lookAfter(): Promise<void> {
     const state = this.state
     if (!state) return
     const running = this.ctx.container?.running ?? false
@@ -511,13 +519,16 @@ export class MeetingBot extends DurableObject<Env> {
     this.sql.exec("DELETE FROM chat_sends")
     this.sql.exec("DELETE FROM chunks")
     this.ctx.storage.kv.delete("recording")
-    await this.eraseOutside(meetingId)
+    await this.eraseOutside(meetingId).catch((e: unknown) => console.error("the deletion goes on later", String(e)))
   }
 
   /** What isn't in this object: the bot, the meeting's files, and what the relay holds. False: the relay isn't reached yet. */
   private async eraseOutside(meetingId: number): Promise<boolean> {
+    if (!(await this.meetings.get(meetingId))?.data.artifact_deletion) {
+      await this.meetings.update(meetingId, { data: { recording: null, join_screenshot: null, artifact_deletion: { state: "pending" } } })
+    }
     if (this.ctx.container?.running) await this.ctx.container.destroy()
-    for await (const key of keys(this.env, meetingPrefix(meetingId))) await this.env.RECORDINGS.delete(key)
+    await clear(this.env, meetingPrefix(meetingId))
     if (!await this.closeLink()) return false
     if ((await this.meetings.get(meetingId))?.data.artifact_deletion?.state === "pending") {
       await this.meetings.update(meetingId, { data: { artifact_deletion: { state: "completed", completed_at: new Date().toISOString() } } })
