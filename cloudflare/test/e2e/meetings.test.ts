@@ -320,7 +320,7 @@ test.skipIf(!relay)("an agent in the meeting through its link", async () => {
   })
   await expect.poll(next, { timeout: 20_000 }).toContainEqual(["mock:immediate-stop (bot)", expect.stringContaining("The bot is in the meeting.")])
   await stream(say("1", "Anna", "Shall we start?"), say("2", "Anna", "Yes."), say("3", "Ben", "One moment.", "chat"))
-  await expect.poll(next, { timeout: 20_000 }).toContainEqual([null, "Anna: Shall we start?\nYes.\nBen (chat): One moment."])
+  await expect.poll(next, { timeout: 20_000 }).toContainEqual([null, "Anna: Shall we start?\nAnna: Yes.\nBen (chat): One moment."])
 
   expect((await tool("/speak", { text: "I am here." })).body.status).toBe("queued")
   await expect.poll(async () => (await tool("/transcript", { after: 3 })).body.lines?.map((l: any) => l.text)).toEqual(["[mock spoke: I am here.]"])

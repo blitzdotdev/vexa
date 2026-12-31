@@ -11,6 +11,8 @@ export interface SavedLink {
   sessionId: string
   secret: string
   url: string
+  /** Our messages that the relay still holds: their numbers, and when an agent read them. */
+  held?: { n: number; readAt?: number }[]
 }
 
 export interface LinkedBot {
@@ -47,12 +49,18 @@ interface Line {
 
 export class AgentLink {
   private readonly waiting: Line[] = []
-  /** Our messages that the relay still holds: their numbers, and when an agent read them. */
-  private held: { n: number; readAt?: number }[] = []
   private saying = false
   private closed = false
 
-  private constructor(private readonly session: Session, readonly url: string, private readonly botName: string) {}
+  private constructor(
+    private readonly session: Session, readonly url: string, private readonly botName: string,
+    private held: NonNullable<SavedLink["held"]>, private readonly save: (held: SavedLink["held"]) => void,
+  ) {}
+
+  /** Once closed, the link stays forgotten. */
+  private keep(): void {
+    if (!this.closed) this.save(this.held)
+  }
 
   static async open(o: {
     relay: string
@@ -63,8 +71,8 @@ export class AgentLink {
   }): Promise<AgentLink> {
     let url = o.saved?.url
     let link: AgentLink | undefined
-    const keep = (session: Session): void => {
-      if (url && session.resumeSecret) o.save({ sessionId: session.sessionId, secret: session.resumeSecret, url })
+    const keep = (session: Session, held: SavedLink["held"]): void => {
+      if (url && session.resumeSecret) o.save({ sessionId: session.sessionId, secret: session.resumeSecret, url, held })
     }
     const session: Session = await connect({
       appId: "vexa-meeting",
@@ -78,14 +86,19 @@ export class AgentLink {
         if (m.ask) session.completeTask(m.ask.id, { body: { answer: null, skipped: true } })
       },
       onHeard: (n) => link?.heard(n),
-      onSessionChanged: ({ tokensRemapped }) => {
+      onSessionChanged: ({ priorSessionId, sessionId, tokensRemapped }) => {
+        if (link?.closed) return
         url = (url && tokensRemapped.get(url)) ?? url
-        keep(session)
+        // A new session holds nothing yet, and counts its messages from 1 again.
+        if (link && sessionId !== priorSessionId) link.held = []
+        keep(session, link?.held)
       },
     })
-    if (!url || session.sessionId !== o.saved?.sessionId) url = (await session.mintAgentToken({ label: "meeting" })).url
-    keep(session)
-    link = new AgentLink(session, url, o.meeting.data.bot_name ?? "Vexa")
+    const resumed = url !== undefined && session.sessionId === o.saved?.sessionId
+    if (!resumed) url = (await session.mintAgentToken({ label: "meeting" })).url
+    const held = resumed ? o.saved?.held ?? [] : []
+    keep(session, held)
+    link = new AgentLink(session, url!, o.meeting.data.bot_name ?? "Vexa", held, (now) => keep(session, now))
     return link
   }
 
@@ -108,8 +121,10 @@ export class AgentLink {
       await pause(this.held.length < QUICK_HELD ? GATHER_MS : GATHER_LONG_MS)
       const lines = takeMessage(this.waiting)
       const outcome = await this.sayOnce(message(lines))
-      if (typeof outcome === "number") this.held.push({ n: outcome })
-      else if (outcome === "full") {
+      if (typeof outcome === "number") {
+        this.held.push({ n: outcome })
+        this.keep()
+      } else if (outcome === "full") {
         // Later there is more to say, and it goes out together.
         this.waiting.unshift(...lines)
         await pause(RETRY_MS)
@@ -121,6 +136,7 @@ export class AgentLink {
   /** An agent has read our message `n`, and with it those before. */
   private heard(n: number): void {
     for (const m of this.held) if (m.n <= n) m.readAt ??= Date.now()
+    this.keep()
   }
 
   /** The message's number, or `full`: the relay takes no more for now. A lost answer is asked for again: `once` keeps it from being said twice. */
@@ -155,13 +171,13 @@ export function takeMessage(waiting: Line[]): Line[] {
   return waiting.splice(0, fits < 0 ? waiting.length : Math.max(fits, 1))
 }
 
-/** One speaker's lines as that speaker's message; several speakers' as `Name: text`, a name where it changes. */
+/** One speaker's lines as that speaker's message; several speakers' as `Name: text`, one to a line. */
 export function message(lines: Line[]): { text: string; by?: string } {
   const by = lines[0]?.by
   if (lines.every((line) => line.by === by)) return { text: lines.map((line) => line.text).join("\n"), by }
-  // A line break inside a line could make its end look like somebody else's.
+  // Each line has its name, and no line breaks of its own: else a chat line could pass for somebody else's.
   const flat = (text: string): string => text.replace(/\s*[\r\n\u2028\u2029]+\s*/g, " ")
-  return { text: lines.map((line, i) => flat(line.by === lines[i - 1]?.by ? line.text : `${line.by}: ${line.text}`)).join("\n") }
+  return { text: lines.map((line) => flat(`${line.by}: ${line.text}`)).join("\n") }
 }
 
 function tools(bot: LinkedBot): Tool[] {
@@ -236,7 +252,7 @@ const briefing = (m: Meeting): string => `# A bot in a meeting
 
 "${m.data.bot_name}" is a bot in this meeting: ${m.constructed_meeting_url}. Through it you hear the meeting and can take part.
 
-- **Listen:** \`GET $BASE/read?wait=true\`, then again with \`after=<last>\`. A message is what one person said, with their name in \`by\`; when several spoke in quick turns, it has no \`by\` and its lines start with the name. "(chat)" after a name: written in the meeting's chat. "(bot)": the bot's own news, such as waiting to be let in, in the meeting, over.
+- **Listen:** \`GET $BASE/read?wait=true\`, then again with \`after=<last>\`. A message is what one person said, with their name in \`by\`; when several spoke in quick turns, it has no \`by\` and each line starts with the name. "(chat)" after a name: written in the meeting's chat. "(bot)": the bot's own news, such as waiting to be let in, in the meeting, over.
 - **Catch up:** \`/transcript\` has everything from the start.
 - **Take part:** \`/chat\` writes in the meeting's chat; \`/speak\` says something aloud, if the bot has a voice.
 - **Leave:** \`/leave\`. The link works for an hour after the meeting.

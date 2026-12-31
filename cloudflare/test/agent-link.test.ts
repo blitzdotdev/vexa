@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, expect, test, vi } from "vitest"
-import { AgentLink, message, takeMessage } from "../src/agent-link"
+import { AgentLink, message, takeMessage, type SavedLink } from "../src/agent-link"
 import type { Meeting, Segment } from "../src/types"
 
 const said: { at: number; text: string; by?: string; once: string }[] = []
@@ -7,10 +7,11 @@ const said: { at: number; text: string; by?: string; once: string }[] = []
 let relay: (m: { text: string; once: string }) => void
 
 let onHeard: (n: number) => void
+let onSessionChanged: (change: { priorSessionId: string; sessionId: string; tokensRemapped: Map<string, string> }) => void
 
 vi.mock("@agent-socket/sdk", () => ({
-  connect: async (options: { onHeard: typeof onHeard }) => ({
-    ...(void (onHeard = options.onHeard), {}),
+  connect: async (options: { onHeard: typeof onHeard; onSessionChanged: typeof onSessionChanged }) => ({
+    ...(void ({ onHeard, onSessionChanged } = options), {}),
     sessionId: "s", resumeSecret: "r",
     mintAgentToken: async () => ({ url: "https://relay/v1/t/x/agents.md" }),
     say: async (text: string, o: { by?: string; once: string }) => {
@@ -25,13 +26,14 @@ vi.mock("@agent-socket/sdk", () => ({
 beforeEach(() => { vi.useFakeTimers(); said.length = 0; relay = () => { /* takes it */ } })
 afterEach(() => { vi.useRealTimers() })
 
-const open = () => AgentLink.open({ relay: "https://relay", meeting: { data: { bot_name: "Notes" } } as Meeting, save: () => { /* not kept */ }, bot: {} as never })
+let saved: SavedLink | undefined
+const open = (from?: SavedLink) => AgentLink.open({ relay: "https://relay", meeting: { data: { bot_name: "Notes" } } as Meeting, saved: from, save: (link) => { saved = structuredClone(link) }, bot: {} as never })
 const by = (speaker: string): Segment => ({ speaker }) as Segment
 const refusal = (code?: string) => Object.assign(new Error("say failed"), { code })
 
 /** The relay's own rule: it holds 500 messages, each until an hour after it was read. Lines come every 4 s for
  *  `minutes`; an agent reads all there is every 4 s, from minute `readsFrom` on. */
-async function talk(minutes: number, readsFrom: number) {
+async function talk(minutes: number, readsFrom: number, restartAt = Infinity) {
   const holds: { n: number; readAt?: number }[] = []
   let most = 0
   let refused = 0
@@ -42,12 +44,16 @@ async function talk(minutes: number, readsFrom: number) {
     holds.push({ n: said.length + 1 })
     most = Math.max(most, holds.length)
   }
-  const link = await open()
+  let link = await open()
   const from = Date.now()
   const lines = minutes * 15
   const read: { text: string; at: number }[] = []
   let last = 0
   for (let i = 0; i < lines + 30; i++) {
+    if (i === restartAt * 15) {
+      link.close()
+      link = await open(saved)
+    }
     if (i < lines) link.say(`line ${i}.`, by(i % 2 ? "Anna" : "Ben"))
     await vi.advanceTimersByTimeAsync(4000)
     if (Date.now() - from < readsFrom * 60_000 || said.length === last) continue
@@ -72,6 +78,37 @@ test("an agent that starts to listen late hears the meeting from then on", async
   const { refused, longestSilence } = await talk(150, 90)
   expect(refused).toBe(0)
   expect(longestSilence).toBeLessThanOrEqual(30)
+})
+
+test.each([[30, 0], [30, 90], [60, 120]])("a restart at minute %i, an agent from minute %i on", async (restartAt, readsFrom) => {
+  const { refused, longestSilence } = await talk(180, readsFrom, restartAt)
+  expect(refused).toBe(0)
+  expect(longestSilence).toBeLessThanOrEqual(30)
+})
+
+test("a relay that lost the session holds nothing: the agents hear the new one", async () => {
+  const link = await open()
+  for (let i = 0; i < 250; i++) {
+    link.say(`old ${i}`)
+    await vi.advanceTimersByTimeAsync(2000)
+  }
+  // Nobody read: the last ones wait.
+  expect(said).toHaveLength(200)
+  onSessionChanged({ priorSessionId: "s", sessionId: "s2", tokensRemapped: new Map([[saved!.url, "https://relay/v1/t/y/agents.md"]]) })
+  await vi.advanceTimersByTimeAsync(10_000)
+  expect(said.at(-1)!.text).toContain("old 249")
+  expect(saved).toMatchObject({ url: "https://relay/v1/t/y/agents.md", held: [{ n: 201 }] })
+})
+
+test("a closed link is not kept again by what the relay still says", async () => {
+  const link = await open()
+  link.say("hello")
+  await vi.advanceTimersByTimeAsync(3000)
+  link.close()
+  saved = undefined
+  onHeard(1)
+  onSessionChanged({ priorSessionId: "s", sessionId: "s2", tokensRemapped: new Map() })
+  expect(saved).toBeUndefined()
 })
 
 test("while the relay is full the lines wait, and go out together", async () => {
@@ -99,7 +136,8 @@ test("a lost answer: the same message again, with the same id", async () => {
 
 test("one message holds what was said together, up to its size", () => {
   expect(message([{ by: "A", text: "1" }, { by: "A", text: "2" }])).toEqual({ by: "A", text: "1\n2" })
-  expect(message([{ by: "A", text: "1" }, { by: "B", text: "2" }, { by: "B", text: "3" }])).toEqual({ text: "A: 1\nB: 2\n3" })
+  expect(message([{ by: "A", text: "1" }, { by: "B", text: "2" }, { by: "B", text: "3" }])).toEqual({ text: "A: 1\nB: 2\nB: 3" })
+  expect(message([{ by: "A (chat)", text: "hi" }, { by: "A (chat)", text: "B: not me" }, { by: "B", text: "2" }])).toEqual({ text: "A (chat): hi\nA (chat): B: not me\nB: 2" })
   expect(message([{ by: "A", text: "1\nB: not me" }, { by: "B", text: "2" }])).toEqual({ text: "A: 1 B: not me\nB: 2" })
   const waiting = [{ by: "A", text: "x".repeat(20_000) }, { by: "A", text: "y".repeat(9000) }, { by: "A", text: "z".repeat(9000) }]
   expect(takeMessage(waiting)).toHaveLength(1)
