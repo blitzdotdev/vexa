@@ -23,17 +23,34 @@ export interface LinkedBot {
 }
 
 /** Lines waiting to be said. Past this the oldest are left out: /transcript has them. */
-const MAX_WAITING = 200
-/** A little pause gathers what one speaker says in several short lines into one message. */
+const MAX_WAITING = 1000
+const MAX_MESSAGE_CHARS = 16_000
+/** What is said within this time goes out as one message. */
 const GATHER_MS = 1000
+/**
+ * The relay holds 500 messages, each for an hour after it was read. So after this many in an hour we gather for longer:
+ * a talkative meeting then comes to 430 an hour at most, and leaves room for what the agents say.
+ */
+const QUICK_PER_HOUR = 250
+const GATHER_LONG_MS = 20_000
 const RETRY_MS = 5000
+const HOUR_MS = 60 * 60_000
+/** The relay's answers that sending again doesn't change. */
+const FINAL = ["body_too_large", "protocol_error", "unsupported"]
+
+interface Line {
+  by: string
+  text: string
+}
 
 export class AgentLink {
-  private readonly waiting: { text: string; by?: string }[] = []
+  private readonly waiting: Line[] = []
+  /** When each message of the last hour was said. */
+  private said: number[] = []
   private saying = false
   private closed = false
 
-  private constructor(private readonly session: Session, readonly url: string) {}
+  private constructor(private readonly session: Session, readonly url: string, private readonly botName: string) {}
 
   static async open(o: {
     relay: string
@@ -64,47 +81,72 @@ export class AgentLink {
     })
     if (!url || session.sessionId !== o.saved?.sessionId) url = (await session.mintAgentToken({ label: "meeting" })).url
     keep(session)
-    return new AgentLink(session, url)
+    return new AgentLink(session, url, o.meeting.data.bot_name ?? "Vexa")
   }
 
-  /** Say a line to the agents, as the person who said it in the meeting. */
+  /** Say a line to the agents, as the person who said it in the meeting; without one, as the bot. */
   say(text: string, line?: Segment): void {
-    const by = line && (line.source === "chat" ? `${line.speaker} (chat)` : line.speaker || "Unknown speaker")
-    const last = this.waiting.at(-1)
-    if (last && by && last.by === by) last.text += `\n${text}`
-    else this.waiting.push({ text, by })
+    const by = !line ? `${this.botName} (bot)` : line.source === "chat" ? `${line.speaker} (chat)` : line.speaker || "Unknown speaker"
+    this.waiting.push({ text, by })
     if (this.waiting.length > MAX_WAITING) this.waiting.shift()
-    if (!this.saying) {
-      this.saying = true
-      void this.sayAll().finally(() => { this.saying = false })
-    }
+    if (!this.saying) void this.sayAll()
   }
 
   private async sayAll(): Promise<void> {
-    await pause(GATHER_MS)
-    for (let next = this.waiting.shift(); next && !this.closed; next = this.waiting.shift()) {
-      const once = crypto.randomUUID()
-      while (!this.closed) {
-        try {
-          await this.session.say(next.text, { from: "app", ...(next.by ? { by: next.by } : {}), once })
-          break
-        } catch (e) {
-          // Nobody has read the last few hundred messages, or too many came in a minute.
-          const code = (e as { code?: string }).code
-          if (code !== "too_many_messages" && code !== "rate_limited") {
-            console.warn("a line did not reach the agents", String(e))
-            break
-          }
-          await pause(RETRY_MS)
-        }
+    this.saying = true
+    while (this.waiting.length && !this.closed) {
+      this.said = this.said.filter((at) => at > Date.now() - HOUR_MS)
+      await pause(this.said.length < QUICK_PER_HOUR ? GATHER_MS : GATHER_LONG_MS)
+      const lines = takeMessage(this.waiting)
+      const outcome = await this.sayOnce(message(lines))
+      if (outcome === "said") this.said.push(Date.now())
+      else if (outcome === "full") {
+        // Later there is more to say, and it goes out together.
+        this.waiting.unshift(...lines)
+        await pause(RETRY_MS)
       }
     }
+    this.saying = false
+  }
+
+  /** `full`: the relay takes no more for now. A lost answer is asked for again: `once` keeps it from being said twice. */
+  private async sayOnce({ text, by }: { text: string; by?: string }): Promise<"said" | "full" | "refused"> {
+    const once = crypto.randomUUID()
+    while (!this.closed) {
+      try {
+        await this.session.say(text, { from: "app", by, once })
+        return "said"
+      } catch (e) {
+        const code = (e as { code?: string }).code
+        if (code === "too_many_messages" || code === "rate_limited") return "full"
+        if (code && FINAL.includes(code)) {
+          console.warn("a message did not reach the agents", String(e))
+          return "refused"
+        }
+        await pause(RETRY_MS)
+      }
+    }
+    return "refused"
   }
 
   close(): void {
     this.closed = true
     this.session.close()
   }
+}
+
+/** Take the lines of the next message off the front. */
+export function takeMessage(waiting: Line[]): Line[] {
+  let chars = 0
+  const fits = waiting.findIndex((line) => (chars += line.by.length + line.text.length + 3) > MAX_MESSAGE_CHARS)
+  return waiting.splice(0, fits < 0 ? waiting.length : Math.max(fits, 1))
+}
+
+/** One speaker's lines as that speaker's message; several speakers' as `Name: text`, a name where it changes. */
+export function message(lines: Line[]): { text: string; by?: string } {
+  const by = lines[0]?.by
+  if (lines.every((line) => line.by === by)) return { text: lines.map((line) => line.text).join("\n"), by }
+  return { text: lines.map((line, i) => line.by === lines[i - 1]?.by ? line.text : `${line.by}: ${line.text}`).join("\n") }
 }
 
 function tools(bot: LinkedBot): Tool[] {
@@ -179,7 +221,7 @@ const briefing = (m: Meeting): string => `# A bot in a meeting
 
 "${m.data.bot_name}" is a bot in this meeting: ${m.constructed_meeting_url}. Through it you hear the meeting and can take part.
 
-- **Listen:** \`GET $BASE/read?wait=true\`, then again with \`after=<last>\`. Each message is what one person said (\`by\` is their name) or wrote in the meeting's chat (\`by\` ends in "(chat)"). Messages without a name are the bot's own news: waiting to be let in, in the meeting, over.
+- **Listen:** \`GET $BASE/read?wait=true\`, then again with \`after=<last>\`. A message is what one person said, with their name in \`by\`; when several spoke in quick turns, it has no \`by\` and its lines start with the name. "(chat)" after a name: written in the meeting's chat. "(bot)": the bot's own news, such as waiting to be let in, in the meeting, over.
 - **Catch up:** \`/transcript\` has everything from the start.
 - **Take part:** \`/chat\` writes in the meeting's chat; \`/speak\` says something aloud, if the bot has a voice.
 - **Leave:** \`/leave\`. The link works for an hour after the meeting.

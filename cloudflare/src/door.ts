@@ -47,7 +47,11 @@ export class BotDoor extends WorkerEntrypoint<Env, { bot: string; meetingId: num
     const metadata = form.get("metadata")
     const seq = Number(form.get("chunk_seq") ?? 0)
     if (!isFile(file) || !Number.isInteger(seq) || seq < 0) return Response.json({ detail: "file and chunk_seq are needed" }, { status: 422 })
-    const told = metadata === null ? {} : JSON.parse(isFile(metadata) ? await metadata.text() : String(metadata)) as { format?: string }
+    const told = metadata === null ? {} : JSON.parse(isFile(metadata) ? await metadata.text() : String(metadata)) as {
+      format?: string
+      parts?: { chunk_seq: number }[]
+      gaps?: Recording["gaps"]
+    }
     const format = /^[a-z0-9]{1,8}$/.exec(told.format ?? String(form.get("media_format") ?? "webm"))?.[0] ?? "webm"
 
     const { meetingId } = this.ctx.props
@@ -61,6 +65,9 @@ export class BotDoor extends WorkerEntrypoint<Env, { bot: string; meetingId: num
       format,
       chunks: Math.max(before?.chunks ?? 0, file.size > 0 ? seq + 1 : seq),
       bytes: (before?.bytes ?? 0) + file.size,
+      // Each upload tells all of them so far. A chunk sent again late knows of fewer.
+      parts: longer(before?.parts ?? [0], told.parts?.map((p) => p.chunk_seq)),
+      gaps: longer(before?.gaps ?? [], told.gaps),
       complete: (before?.complete ?? false) || form.get("is_final") === "true",
       created_at: before?.created_at ?? new Date().toISOString(),
     }
@@ -80,4 +87,5 @@ export class BotDoor extends WorkerEntrypoint<Env, { bot: string; meetingId: num
   }
 }
 
+const longer = <T>(known: T[], told: T[] | undefined): T[] => told && told.length >= known.length ? told : known
 const isFile = (part: unknown): part is File => typeof part === "object" && part !== null

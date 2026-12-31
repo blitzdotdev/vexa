@@ -55,6 +55,11 @@ export interface Recording {
   format: string
   chunks: number
   bytes: number
+  /** The first chunk of each file: a recorder that had to start again begins a new one. */
+  parts: number[]
+  /** What is missing, in ms from the start. */
+  gaps: { start_ms: number; end_ms: number; reason: string }[]
+  /** The bot said that this is all. */
   complete: boolean
   created_at: string
 }

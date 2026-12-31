@@ -186,6 +186,39 @@ test("drafts, corrections and chat lines", async () => {
   await until(id, "completed")
 })
 
+test("a bot that was told to leave is not hurried", async () => {
+  const { id, at } = await send("", { bot_name: "slow to leave" })
+  await until(id, "active")
+  await call("DELETE", `/bots/${at}`)
+  expect(await until(id, "completed")).toMatchObject({ completion_reason: "stopped", data: { reason: "in its own time" } })
+})
+
+test("a recording whose recorder had to start again is two files", async () => {
+  const { id, at } = await send("immediate-stop")
+  await until(id, "active")
+  await beside(`
+    const send = async (seq, sound, more = {}, final = false) => {
+      const form = new FormData()
+      form.set("metadata", new Blob([JSON.stringify({ format: "webm", ...more })], { type: "application/json" }))
+      form.set("chunk_seq", String(seq)); form.set("is_final", String(final))
+      form.set("file", new Blob([sound]), "recording.webm")
+      const res = await fetch("http://control.vexa.internal/internal/recordings/upload", { method: "POST", body: form })
+      if (!res.ok) throw new Error(await res.text())
+    }
+    const again = { parts: [{ chunk_seq: 0, started_at_ms: 1 }, { chunk_seq: 2, started_at_ms: 9 }], gaps: [{ start_ms: 5, end_ms: 9, reason: "recorder_error" }] }
+    await send(0, "one-"); await send(1, "two"); await send(2, "three-", again); await send(3, "four", again); await send(1, "TWO")`)
+  expect((await call("GET", `/recordings/${id}`)).body).toMatchObject({ status: "in_progress", incomplete: true, media_files: [{ id: 1 }, { id: 2 }] })
+  const file = async (n: number) => {
+    const res = await fetch(`${base}/recordings/${id}/media/${n}/raw`, { headers: { "x-api-key": "test-key" } })
+    return res.ok ? res.text() : res.status
+  }
+  expect([await file(1), await file(2), await file(3)]).toEqual(["one-TWO", "three-four", 404])
+  // The bot never said that this was all.
+  await call("DELETE", `/bots/${at}`)
+  await until(id, "completed")
+  expect((await call("GET", `/recordings/${id}`)).body).toMatchObject({ status: "completed", incomplete: true, gaps: [{ reason: "recorder_error" }] })
+})
+
 test("a bot stopped before it is in the meeting", async () => {
   const { id, at } = await send("immediate-stop")
   expect((await call("DELETE", `/bots/${at}`)).body.status).toBe("stopping")
@@ -269,19 +302,21 @@ test.skipIf(!relay)("an agent in the meeting through its link", async () => {
   const say = (segment_id: string, speaker: string, text: string, source?: string) => ({
     type: "transcription", meeting_id: 1, segments: [{ segment_id, speaker, text, start: 1_790_000_000 + Number(segment_id), end: 1_790_000_001, completed: true, source }],
   })
-  await expect.poll(next, { timeout: 20_000 }).toContainEqual([null, "The bot is in the meeting."])
+  await expect.poll(next, { timeout: 20_000 }).toContainEqual(["mock:immediate-stop (bot)", expect.stringContaining("The bot is in the meeting.")])
   await stream(say("1", "Anna", "Shall we start?"), say("2", "Anna", "Yes."), say("3", "Ben", "One moment.", "chat"))
-  await expect.poll(next, { timeout: 20_000 }).toContainEqual(["Ben (chat)", "One moment."])
-  expect(read).toContainEqual(["Anna", "Shall we start?\nYes."])
+  await expect.poll(next, { timeout: 20_000 }).toContainEqual([null, "Anna: Shall we start?\nYes.\nBen (chat): One moment."])
 
   expect((await tool("/speak", { text: "I am here." })).body.status).toBe("queued")
   await expect.poll(async () => (await tool("/transcript", { after: 3 })).body.lines?.map((l: any) => l.text)).toEqual(["[mock spoke: I am here.]"])
   expect((await tool("/transcript")).body).toMatchObject({ last: 4, lines: [{ n: 1, by: "Anna", text: "Shall we start?" }, {}, { chat: true }, {}] })
   expect((await tool("/status")).body).toMatchObject({ status: "active" })
+  // A line taken back leaves its number behind: an agent that read up to 5 still gets the next one.
+  await stream(say("5", "Anna", "Never mind."), { type: "transcript_retract", meeting_id: 1, segment_ids: ["5"] }, say("6", "Anna", "Next topic."))
+  expect((await tool("/transcript", { after: 5 })).body).toMatchObject({ last: 6, lines: [{ n: 6, text: "Next topic." }] })
 
   expect((await tool("/leave")).body.status).toBe("stopping")
   await until(body.meeting.id, "completed")
   await expect.poll(async () => (await tool("/status")).body).toMatchObject({ status: "completed", why: "stopped" })
-  await expect.poll(next, { timeout: 20_000 }).toContainEqual([null, expect.stringContaining("The meeting is over")])
+  await expect.poll(async () => (await next()).join("\n"), { timeout: 20_000 }).toContain("The meeting is over")
   expect((await call("POST", "/v1/meet", { url: "https://example.com" })).status).toBe(422)
 })

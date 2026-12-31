@@ -3,7 +3,7 @@
  * in core.ts. One key, API_KEY, opens everything.
  */
 import * as core from "./core"
-import { HttpError, type Env, type Meeting } from "./types"
+import { HttpError, isOver, type Env, type Meeting } from "./types"
 
 export { BotDoor } from "./door"
 export { MeetingBot } from "./meeting-bot"
@@ -67,20 +67,21 @@ const ROUTES: [method: string, path: string, handler: Handler][] = [
   ["GET", "/meetings/:meeting/join-screenshot", async (c) =>
     new Response((await core.joinScreenshot(c.env, await byId(c))).body, { headers: { "content-type": "image/png", "cache-control": "private, no-store" } })],
 
-  // A meeting has at most one recording, so they share an id; its sound is media file 1.
+  // A meeting has at most one recording, so they share an id.
   ["GET", "/recordings", async (c) => json({ recordings: (await core.meetings(c.env).recorded(...page(c))).map(recording) })],
   ["GET", "/recordings/:meeting", async (c) => json(recording(await byId(c)))],
   ["GET", "/recordings/:meeting/master", async (c) => {
     const { id, media_files: [file] } = recording(await byId(c))
     return json({ id, type: "audio", media_file_id: file!.id, raw_url: `/recordings/${id}/media/${file!.id}/raw?type=audio`, duration_seconds: null })
   }],
-  ["GET", "/recordings/:meeting/media/1/:how", async (c) => {
+  ["GET", "/recordings/:meeting/media/:file/:how", async (c) => {
     if (c.path.how !== "raw" && c.path.how !== "download") throw new HttpError(404, "Not Found")
     const meeting = await byId(c)
     const { format } = core.recordingOf(meeting)
+    const sound = core.recordingSound(c.env, meeting, Number(c.path.file))
     const headers: Record<string, string> = { "content-type": `audio/${format}`, "cache-control": "private, no-store" }
-    if (c.path.how === "download") headers["content-disposition"] = `attachment; filename="meeting-${meeting.id}.${format}"`
-    return new Response(core.recordingSound(c.env, meeting), { headers })
+    if (c.path.how === "download") headers["content-disposition"] = `attachment; filename="meeting-${meeting.id}-${c.path.file}.${format}"`
+    return new Response(sound, { headers })
   }],
 
   ["GET", "/auth/me", async ({ env }) =>
@@ -206,8 +207,11 @@ const botStatus = (m: Meeting) => ({
 function recording(m: Meeting) {
   const r = core.recordingOf(m)
   return {
-    id: m.id, meeting_id: m.id, status: r.complete ? "completed" : "in_progress", created_at: r.created_at,
+    id: m.id, meeting_id: m.id, created_at: r.created_at,
+    // A bot that died says no end: its recording is over with the meeting, and may miss the last seconds.
+    status: r.complete || isOver(m.status) ? "completed" : "in_progress",
+    ...(r.gaps.length || (!r.complete && isOver(m.status)) ? { incomplete: true, gaps: r.gaps } : {}),
     playback_url: `/recordings/${m.id}/media/1/raw`,
-    media_files: [{ id: 1, type: "audio", format: r.format, file_size_bytes: r.bytes }],
+    media_files: r.parts.map((_, i) => ({ id: i + 1, type: "audio", format: r.format, ...(r.parts.length === 1 ? { file_size_bytes: r.bytes } : {}) })),
   }
 }

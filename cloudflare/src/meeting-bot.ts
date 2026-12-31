@@ -13,10 +13,18 @@ const SHIM_PORT = 7070
 const SIGTERM = 15
 
 const CHECK_EVERY_MS = 60_000
-/** The bot leaves, flushes and reports in under 30 s; after this its container is stopped for it. */
-const STOP_GRACE_MS = 45_000
-/** While the container starts up, nothing in it hears a signal yet, so a bot is asked again until it has gone. */
-const STOP_AGAIN_MS = 2_000
+/** What a bot told to leave may take: the last words from the speech service, the last chunk, leaving (Vexa's bound). */
+const LEAVE_MS = 125_000
+/** After a signal the bot ends itself within 28 s; after this its container is stopped for it. */
+const SIGNAL_GRACE_MS = 45_000
+/** While the container starts up, nothing in it hears a command or a signal: a bot is asked again until it does. */
+const ASK_AGAIN_MS = 2_000
+/** A bot that has said nothing for this long after its start never will. */
+const FIRST_REPORT_MS = 10 * 60_000
+/** The bot leaves by itself after this long in the meeting, unless the request says otherwise. */
+const MAX_ACTIVE_MS = 4 * 60 * 60_000
+/** How far past all of its own limits a bot is stopped from here. */
+const DEADLINE_MARGIN_MS = 60 * 60_000
 /** The container outlives this object leaving memory by this much. The check above comes long before. */
 const CONTAINER_IDLE_MS = 30 * 60_000
 /** Agents can still read the end of the meeting on their link for this long. */
@@ -48,7 +56,19 @@ interface State {
   meetingId: number
   /** The bot's session (lifecycle.v1 connection_id). */
   session: string
-  stopAskedAt?: number
+  startedAt: number
+  /** The bot has reported at least once. */
+  reported?: boolean
+  /** A bot still there at this time is stopped, whatever it says. */
+  deadline: number
+  stop?: {
+    at: number
+    /** Why we end it, when nobody asked for it. */
+    because?: string
+    /** The bot took the command, and leaves in its own time. */
+    heard?: boolean
+    signalledAt?: number
+  }
   overAt?: number
 }
 
@@ -86,9 +106,20 @@ export class MeetingBot extends DurableObject<Env> {
       id TEXT PRIMARY KEY, seq INTEGER NOT NULL, speaker_key TEXT NOT NULL, start REAL NOT NULL,
       completed INTEGER NOT NULL, json TEXT NOT NULL)`)
     this.sql.exec("CREATE TABLE IF NOT EXISTS chat_sends (id TEXT PRIMARY KEY, status TEXT NOT NULL, reason TEXT, at INTEGER NOT NULL)")
-    // The timeout is this instance's own: one that comes back to a running container has to set it again.
+    // The timeout is this instance's own: one that comes back to a running container has to set it again. After a deploy
+    // the container's requests also go to this version from here on.
     const container = ctx.container
-    if (container?.running) ctx.blockConcurrencyWhile(() => container.setInactivityTimeout(CONTAINER_IDLE_MS))
+    const state = this.state
+    if (container?.running && state) {
+      ctx.blockConcurrencyWhile(async () => {
+        await container.setInactivityTimeout(CONTAINER_IDLE_MS)
+        await this.openDoor(container, state.meetingId)
+      })
+    }
+  }
+
+  private openDoor(container: Container, meetingId: number): Promise<void> {
+    return container.interceptOutboundHttp(CONTROL, this.ctx.exports.BotDoor({ props: { bot: this.ctx.id.toString(), meetingId } }))
   }
 
   private get state(): State | undefined {
@@ -102,13 +133,18 @@ export class MeetingBot extends DurableObject<Env> {
   // ── the bot's life ──
 
   async start(meeting: Meeting, options: BotOptions): Promise<void> {
+    if (this.state) return
     const session = crypto.randomUUID()
-    this.state = { meetingId: meeting.id, session }
+    const { waitingRoomTimeout = 0, noOneJoinedTimeout = 0, everyoneLeftTimeout = 0 } = options.automaticLeave ?? {}
+    // The bot stays a minute longer than its longest wait, even when that is more than its maximum.
+    const active = Math.max(options.maxActiveMs ?? MAX_ACTIVE_MS, noOneJoinedTimeout + 60_000, everyoneLeftTimeout + 60_000)
+    const now = Date.now()
+    this.state = { meetingId: meeting.id, session, startedAt: now, deadline: now + waitingRoomTimeout + active + DEADLINE_MARGIN_MS }
     await this.ctx.storage.setAlarm(Date.now() + CHECK_EVERY_MS)
     const container = this.ctx.container
     if (!container) throw new Error("no container is configured for MeetingBot")
     try {
-      await container.interceptOutboundHttp(CONTROL, this.ctx.exports.BotDoor({ props: { bot: this.ctx.id.toString(), meetingId: meeting.id } }))
+      await this.openDoor(container, meeting.id)
       container.start({
         image: container.images.bot,
         instance: (this.env.BOT_INSTANCE || "standard-3") as "standard-3",
@@ -166,33 +202,65 @@ export class MeetingBot extends DurableObject<Env> {
     }
   }
 
-  /** Make the bot leave. It reports its end itself. */
-  async stop(): Promise<void> {
+  /** Make the bot leave; it reports its end itself. False: there never was a bot here. */
+  async stop(because?: string): Promise<boolean> {
     const state = this.state
-    if (!state || state.overAt) return
-    this.state = { ...state, stopAskedAt: state.stopAskedAt ?? Date.now() }
-    if (!this.ctx.container?.running) return this.ended("the bot was not running")
-    await this.askToLeave()
-    await this.ctx.storage.setAlarm(Date.now() + STOP_AGAIN_MS)
+    if (!state) return false
+    if (state.overAt) return true
+    if (!state.stop) this.state = { ...state, stop: { at: Date.now(), because } }
+    if (this.ctx.container?.running) await this.pressToLeave()
+    else await this.ended("the bot was not running")
+    return true
   }
 
-  /** By command, or by signal while the bot doesn't listen yet. It takes both more than once. */
-  private async askToLeave(): Promise<void> {
-    if (await this.command({ action: "leave" }) === 0 && this.ctx.container?.running) this.ctx.container.signal(SIGTERM)
+  /**
+   * One step of making the bot leave, until it is gone. A bot that took the command needs its time: it waits for the
+   * last words and uploads what is left. One that doesn't listen yet gets a signal, and so does one that is overdue.
+   */
+  private async pressToLeave(): Promise<void> {
+    const container = this.ctx.container!
+    const heard = this.state?.stop?.heard || await this.command({ action: "leave" }) > 0
+    // The bot may have gone while it was asked.
+    const state = this.state
+    if (!state?.stop || state.overAt) return
+    const now = Date.now()
+    const stop = { ...state.stop }
+    if (heard && !stop.heard) {
+      stop.heard = true
+      stop.signalledAt = undefined
+    }
+    if (stop.signalledAt && now - stop.signalledAt >= SIGNAL_GRACE_MS) {
+      await container.destroy()
+      return this.ended("the bot did not leave in time and was stopped")
+    }
+    if (!stop.heard || now - stop.at >= LEAVE_MS) {
+      if (container.running) container.signal(SIGTERM)
+      stop.signalledAt ??= now
+    }
+    this.state = { ...state, stop }
+    await this.ctx.storage.setAlarm(now + (stop.heard && !stop.signalledAt ? Math.max(stop.at + LEAVE_MS - now, ASK_AGAIN_MS) : ASK_AGAIN_MS))
+  }
+
+  /** How the end of a bot we made leave is put (api.v1 completion_reason). */
+  private stopReason(state: State): string | undefined {
+    if (!state.stop) return undefined
+    return !state.stop.because ? "stopped" : state.reported ? "max_bot_time_exceeded" : "join_failure"
   }
 
   /** The bot's own report of where it is. */
   async report(event: Report): Promise<void> {
     const state = this.state
     if (!state || event.connection_id !== state.session || !STATUS[event.status]) return
+    if (!state.reported) this.state = { ...state, reported: true }
     // While it is asked to leave, only its end is news.
-    if (state.stopAskedAt && !isOver(event.status)) return
+    if (state.stop && !isOver(event.status)) return
+    const reason = state.stop?.because ?? event.reason
     const patch: MeetingPatch = {
       status: STATUS[event.status],
-      data: { ...(event.reason ? { reason: event.reason } : {}), ...(event.exit_code === undefined ? {} : { exit_code: event.exit_code }) },
+      data: { ...(reason ? { reason } : {}), ...(event.exit_code === undefined ? {} : { exit_code: event.exit_code }) },
     }
     if (isOver(event.status)) {
-      patch.completion_reason = state.stopAskedAt ? "stopped" : event.completion_reason ?? null
+      patch.completion_reason = this.stopReason(state) ?? event.completion_reason ?? null
       if (event.status === "failed") patch.failure_stage = event.failure_stage ?? null
     }
     await this.meetings.update(state.meetingId, patch)
@@ -209,10 +277,10 @@ export class MeetingBot extends DurableObject<Env> {
     if (before && !isOver(before.status)) {
       const wasIn = before.start_time !== null
       await this.meetings.update(state.meetingId, {
-        status: wasIn && state.stopAskedAt ? "completed" : "failed",
-        completion_reason: state.stopAskedAt ? "stopped" : "join_failure",
+        status: wasIn && state.stop ? "completed" : "failed",
+        completion_reason: this.stopReason(state) ?? "join_failure",
         failure_stage: wasIn ? "active" : "joining",
-        data: { reason },
+        data: { reason: state.stop?.because ?? reason },
       })
     }
     await this.over()
@@ -224,7 +292,7 @@ export class MeetingBot extends DurableObject<Env> {
     this.state = { ...state, overAt: Date.now() }
     await this.tellAgents("The meeting is over for the bot. /transcript has all of it; this link stops working in an hour.")
     // The container ends with the bot. The alarm stops one that doesn't, and later closes the link.
-    await this.ctx.storage.setAlarm(Date.now() + STOP_GRACE_MS)
+    await this.ctx.storage.setAlarm(Date.now() + SIGNAL_GRACE_MS)
   }
 
   override async alarm(): Promise<void> {
@@ -233,13 +301,13 @@ export class MeetingBot extends DurableObject<Env> {
     const running = this.ctx.container?.running ?? false
     if (!state.overAt) {
       if (!running) return this.ended("the bot's container ended without a report")
-      if (state.stopAskedAt) {
-        if (Date.now() - state.stopAskedAt >= STOP_GRACE_MS) {
-          await this.ctx.container!.destroy()
-          return this.ended("the bot did not leave in time and was stopped")
-        }
-        await this.askToLeave()
-        await this.ctx.storage.setAlarm(Date.now() + STOP_AGAIN_MS)
+      if (state.stop) return this.pressToLeave()
+      if (!state.reported && Date.now() - state.startedAt >= FIRST_REPORT_MS) {
+        await this.stop("the bot never reported after its start")
+        return
+      }
+      if (Date.now() >= state.deadline) {
+        await this.stop("the bot stayed past its longest time")
         return
       }
       await this.resumeLink()
@@ -247,7 +315,7 @@ export class MeetingBot extends DurableObject<Env> {
       return
     }
     // The bot reports its end first and closes up after it: its container goes only when that has had its time.
-    const endBy = state.overAt + STOP_GRACE_MS
+    const endBy = state.overAt + SIGNAL_GRACE_MS
     if (running && Date.now() < endBy) {
       await this.ctx.storage.setAlarm(endBy)
       return
@@ -323,7 +391,7 @@ export class MeetingBot extends DurableObject<Env> {
       // A late draft never takes back a finished line.
       if (known?.completed && !segment.completed) continue
       // `seq` orders the finished lines as they were finished: an agent goes on from the last one it read.
-      const seq = !segment.completed ? 0 : known?.completed ? known.seq : this.lastSeq() + 1
+      const seq = !segment.completed ? 0 : known?.completed ? known.seq : this.nextSeq()
       this.sql.exec(
         `INSERT INTO segments (id, seq, speaker_key, start, completed, json) VALUES (?, ?, ?, ?, ?, ?)
          ON CONFLICT (id) DO UPDATE SET seq = excluded.seq, speaker_key = excluded.speaker_key, start = excluded.start,
@@ -347,8 +415,11 @@ export class MeetingBot extends DurableObject<Env> {
     await this.tellListeners(speakers, [{ type: "transcript_retract", meeting: { id: this.state?.meetingId }, segment_ids: ids }])
   }
 
-  private lastSeq(): number {
-    return this.sql.exec<{ last: number }>("SELECT COALESCE(MAX(seq), 0) AS last FROM segments").one().last
+  /** A number is never given twice, also when its line was taken back: an agent has read past it. */
+  private nextSeq(): number {
+    const next = (this.ctx.storage.kv.get<number>("seq") ?? 0) + 1
+    this.ctx.storage.kv.put("seq", next)
+    return next
   }
 
   /** The live frame of each speaker (ws.v1 Transcript): what was finished just now, and all that is still a draft. */
@@ -403,7 +474,7 @@ export class MeetingBot extends DurableObject<Env> {
         chatSend: (id) => this.chatSend(id),
         speak: (text) => this.command({ action: "speak", text, id: crypto.randomUUID() }),
         leave: async () => {
-          if (!this.state?.stopAskedAt) await this.meetings.update(meeting.id, { status: "stopping" })
+          if (!this.state?.stop) await this.meetings.update(meeting.id, { status: "stopping" })
           await this.stop()
         },
       },

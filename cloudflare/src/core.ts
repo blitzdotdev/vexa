@@ -46,7 +46,12 @@ export async function sendBot(env: Env, ask: BotRequest): Promise<{ meeting: Mee
   }, limit)
   if (running) return { meeting: running, running: true }
   if (!created) throw new HttpError(429, `Bot concurrency limit reached: ${limit} bots are running (MAX_BOTS)`)
-  await bot(env, created.id).start(created, options)
+  try {
+    await bot(env, created.id).start(created, options)
+  } catch (e) {
+    await stopBot(env, created)
+    throw new HttpError(503, `the bot could not be started: ${String(e)}`)
+  }
   return { meeting: await meetingById(env, created.id), running: false }
 }
 
@@ -104,7 +109,11 @@ function botOptions(env: Env, ask: BotRequest, passcode?: string): BotOptions {
 export async function stopBot(env: Env, meeting: Meeting): Promise<Meeting> {
   if (isOver(meeting.status)) return meeting
   if (meeting.status !== "stopping") await meetings(env).update(meeting.id, { status: "stopping" })
-  await bot(env, meeting.id).stop()
+  if (!await bot(env, meeting.id).stop()) {
+    await meetings(env).update(meeting.id, {
+      status: "failed", completion_reason: "stopped", failure_stage: "requested", data: { reason: "the bot never started" },
+    })
+  }
   return meetingById(env, meeting.id)
 }
 
@@ -181,13 +190,21 @@ export function recordingOf(meeting: Meeting): Recording {
   return recording
 }
 
-/** The recording's sound: its chunks one after the other are the file. */
-export function recordingSound(env: Env, meeting: Meeting): ReadableStream<Uint8Array> {
-  recordingOf(meeting)
+/**
+ * One file of the recording: its chunks one after the other. There is one file, and one more each time the bot's
+ * recorder had to start again.
+ */
+export function recordingSound(env: Env, meeting: Meeting, file: number): ReadableStream<Uint8Array> {
+  const { parts } = recordingOf(meeting)
+  const from = parts[file - 1]
+  if (from === undefined) throw new HttpError(404, "No such media file")
+  const to = parts[file] ?? Infinity
   const { readable, writable } = new IdentityTransformStream()
   void (async () => {
     try {
       for await (const key of keys(env, recordingPrefix(meeting.id))) {
+        const seq = parseInt(key.slice(recordingPrefix(meeting.id).length), 10)
+        if (seq < from || seq >= to) continue
         const chunk = await env.RECORDINGS.get(key)
         if (chunk) await chunk.body.pipeTo(writable, { preventClose: true })
       }

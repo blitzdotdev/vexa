@@ -51,7 +51,7 @@ The same addresses and answers as [Vexa's API](https://docs.vexa.ai/api/meetings
 
 When a bot doesn't get in, `GET /meetings/{id}` says why, and `GET /meetings/{id}/join-screenshot` shows its screen.
 
-Not here: the dashboard, several users, webhooks, calendars, bots signed in with an account, screen recording, seeking in a recording (the whole file is sent), Vexa's MCP server (agents use the link above).
+Not here: the dashboard, several users, webhooks, calendars, bots signed in with an account, screen recording, seeking in a recording (the whole file is sent; if the bot's recorder had to start again, each start is a file of its own in `media_files`), Vexa's MCP server (agents use the link above).
 
 ## Settings
 
